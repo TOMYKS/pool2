@@ -12,11 +12,11 @@ Billar 3D para jugar contra la CPU o con otra persona en la misma computadora.
 | Regular la fuerza | La marca verde indica un golpe suave, la amarilla uno medio y la roja uno fuerte. Soltá el clic para cancelar el tiro. |
 | Colocar la blanca tras una falta | Hacé clic en un lugar libre del paño. |
 | Pausar | Presioná **Esc**. La lamparita del menú prende o apaga las luces del bar. |
-| Activar o desactivar los poderes | Presioná **Espacio** durante la partida. |
+| Jugar con o sin poderes | Elegí la opción de power-ups al crear la partida. |
 
 ## Reglas básicas
 
-- En el saque tiene que entrar una bola o llegar al menos cuatro bolas de color a las bandas. Si entra la negra en el saque, se reinicia la partida.
+- En el saque tiene que entrar una bola o llegar al menos cuatro bolas de color a las bandas. Si entra la negra en el saque, gana el rival.
 - La primera embocada válida después del saque asigna los grupos. Las **lisas** van del 1 al 7 y las **rayadas**, del 9 al 15. Si embocás una de tu grupo sin cometer falta, seguís jugando.
 - Si la blanca entra en una tronera, una bola sale de la mesa, no tocás ninguna o tocás primero una bola que no corresponde, el rival puede colocar la blanca donde haya lugar.
 - Para ganar, completá tu grupo y embocá la **negra (8)** en un tiro posterior. Si la embocás antes de tiempo o con falta, o si la negra sale de la mesa, perdés.

@@ -207,12 +207,12 @@ func setup_cue_stick():
 	_pausa_golpe = 0.0
 	_actualizar_indicador_potencia()
 func _input(event):
+	if not partida.permite_input_humano():
+		return
 	# Procesar la cancelación incluso si una interfaz consume el clic.
 	if event is InputEventMouseButton:
 		if (event.button_index == MOUSE_BUTTON_LEFT and not event.pressed) or (event.button_index == MOUSE_BUTTON_RIGHT and event.pressed):
 			cancelar_apuntado()
-	if not partida.permite_input_humano():
-		return
 	# Si ya hicimos clic en la bola, el movimiento del ratn mueve el palo
 	if is_hitting_mode and event is InputEventMouseMotion:
 		var mouse_movement = event.relative.y

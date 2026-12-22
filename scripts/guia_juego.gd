@@ -83,7 +83,7 @@ Bola en mano: clic en un lugar libre del paño.")
 		1:
 			nota("Tu objetivo", "Embocá tu grupo: lisas 1–7 o rayadas 9–15.
 Después, la negra. Embocar una propia conserva el turno.")
-			nota("El saque y los grupos", "En el saque debe entrar una bola o llegar cuatro bolas de color a banda. Si entra la negra, se reinicia.
+			nota("El saque y los grupos", "En el saque debe entrar una bola o llegar cuatro bolas de color a banda. Si entra la negra, gana el rival.
 La primera embocada legal posterior asigna los grupos.")
 			nota("Falta → blanca en mano para el rival", "No tocar ninguna bola, tocar primero una rival, embocar la blanca o sacar bolas de la mesa.
 No es obligatorio tocar banda después del contacto.")

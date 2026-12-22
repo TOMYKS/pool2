@@ -103,9 +103,10 @@ func finalizar_tiro() -> Dictionary:
 	# Registrar antes de asignar grupos: el tiro de asignación todavía no cuenta.
 	if not grupos.has(Grupo.SIN_ASIGNAR):
 		tiros_con_grupo[turno - 1] = true
-	# Regla de esta variante: la 8 embocada en el saque siempre reinicia.
+	# Embocar la negra en el saque da la victoria al rival.
 	if saque and embocadas.has(8) and not ocho_mortal_embocado:
-		return {"reiniciar": true, "mensaje": "La 8 entró en el saque. Se reinicia la partida."}
+		ganador = 3 - turno
+		return {"ganador": ganador, "mensaje": "El jugador %d pierde por embocar la bola 8 en el saque." % turno}
 	var falta := ""
 	if blanca_falta:
 		falta = "La blanca entró en una tronera." if blanca_embocada else "La blanca salió de la mesa."
