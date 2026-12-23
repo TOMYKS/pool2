@@ -26,10 +26,11 @@ if (!dev) {
 
 // Las solicitudes de puntaje viajan fuera del WebSocket y nunca se exponen a Internet.
 const internal = http.createServer(async (req, res) => {
+  if (req.method !== 'POST') return res.writeHead(404).end()
   try {
     const methods = new Map([['/ranking',database.ranking],['/resultado',database.result],
       ['/cuenta',database.account],['/sesion',database.session]])
-    if (req.method !== 'POST' || !methods.has(req.url)) throw Error()
+    if (!methods.has(req.url)) throw Error()
     let body = ''
     req.setEncoding('utf8')
     for await (const chunk of req) {
@@ -62,7 +63,15 @@ engine.stdout.on('data', data => {
     if (!dev) check('ws://127.0.0.1:' + port).then(() => {
       verified = true
       console.log('Mesa privada verificada con dos clientes')
-    }).catch(() => console.error('Falló la prueba de mesa privada'))
+      if (process.env.RENDER_EXTERNAL_HOSTNAME) setTimeout(async () => {
+        try {
+          await check('wss://' + process.env.RENDER_EXTERNAL_HOSTNAME)
+          console.log('Partida WSS pública verificada')
+        } catch (e) {
+          console.error('No se pudo confirmar WSS público:', e.name)
+        }
+      }, 45000)
+    }).catch(e => console.error('Falló la prueba de mesa privada:', e.name))
   }
 })
 engine.once('exit', code => process.exit(code ?? 1))
@@ -94,4 +103,4 @@ server.on('upgrade', (req, socket, head) => {
   if (head.length) target.write(head)
   socket.pipe(target).pipe(socket)
 })
-server.listen(port, dev ? local : '0.0.0.0')
+server.listen(port, dev ? local : '0.0.0.0', () => console.log('HTTP listening:', port))
