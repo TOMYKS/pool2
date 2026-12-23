@@ -22,6 +22,7 @@ var configurando := true
 var jugador_2_cpu := false
 var con_powerups := false
 var nombres := ["Jugador 1", "Jugador 2"]
+var impactos := []
 var tutorial_completado := [false, false]
 @onready var cpu: Node = $CPU
 var configuracion: Control
@@ -162,6 +163,12 @@ func _iniciar_tiro() -> void:
 func _contacto(otro: Node, bola: RigidBody3D) -> void:
 	if red != null or not reglas.en_tiro:
 		return
+	if sala.arbitro and otro is RigidBody3D and (otro == sala.ball or otro.is_in_group("bolas_color")):
+		var n := int(bola.get_meta("numero", 0))
+		var m := int(otro.get_meta("numero", 0))
+		var intensidad: float = bola.linear_velocity.length() + otro.linear_velocity.length()
+		if n > m and intensidad > 0.2 and impactos.size() < 4:
+			impactos.append([n, m == 0, intensidad])
 	# Jolt puede avisar primero desde cualquiera de las dos bolas.
 	if reglas.primer_contacto == -1 and (bola == sala.ball or otro == sala.ball):
 		var color := otro if bola == sala.ball else bola

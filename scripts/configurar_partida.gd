@@ -27,6 +27,7 @@ var musica_menu: AudioStreamPlayer
 var saliendo := false
 var online
 var modo := 0
+var luz_online: Button
 var minutos := 3
 
 func _ready() -> void:
@@ -481,6 +482,7 @@ func abrir_pausa() -> void:
 	var luces_bar: Node3D = partida.sala.get_node("Ambiente/Luces/LucesBar")
 	var niebla_bar: Node3D = partida.sala.get_node("WorldEnvironment/NieblaBar")
 	var interruptor := Button.new()
+	luz_online = interruptor
 	interruptor.icon = load("res://assets/menu/lamparita.svg")
 	interruptor.add_theme_constant_override("icon_max_width", 24)
 	interruptor.toggle_mode = true
@@ -495,6 +497,8 @@ func abrir_pausa() -> void:
 	interruptor.toggled.connect(func(encendidas: bool):
 		luces_bar.visible = encendidas
 		niebla_bar.visible = not encendidas
+		if partida.red != null:
+			partida.red.enviar({"op":"luces", "valor":encendidas})
 	)
 	limpiar("Pausa" if partida.red == null else "Partida en curso", "", interruptor)
 	if partida.red != null:
@@ -525,7 +529,10 @@ func confirmar_salida(cerrar_juego: bool = false, desde_inicio: bool = false) ->
 func continuar() -> void:
 	if partida.red != null:
 		var sala = partida.sala
-		sala.cambiar_camara(sala.camera if partida.permite_input_humano() and not partida.bola_en_mano else sala.camera_mesa, true)
+		if partida.reglas.turno != partida.asiento:
+			partida.red.vista_espectador()
+		else:
+			sala.cambiar_camara(sala.camera if partida.permite_input_humano() and not partida.bola_en_mano else sala.camera_mesa, true)
 	elif is_instance_valid(camara_anterior):
 		camara_anterior.make_current()
 	partida.get_node("HUD/Panel").show()

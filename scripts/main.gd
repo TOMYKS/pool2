@@ -86,9 +86,11 @@ func mostrar_tiro() -> void:
 func cambiar_camara(destino: Camera3D, corte := false) -> void:
 	if arbitro:
 		return
-	if camara_en_transicion() and _destino_camara == destino:
+	if not corte and camara_en_transicion() and _destino_camara == destino:
 		return
 	var actual := get_viewport().get_camera_3d()
+	if corte and camara_en_transicion():
+		_tween_camara.kill()
 	if actual == destino:
 		return
 	if _tween_camara != null:
@@ -162,6 +164,14 @@ func _ready() -> void:
 	boton.sala = self
 	$Partida/HUD.add_child(boton)
 	boton.pressed.connect(alternar_cenital)
+	var seguir := preload("res://scripts/boton_camara.gd").new()
+	seguir.sala = self
+	seguir.seguir = true
+	$Partida/HUD.add_child(seguir)
+	seguir.pressed.connect(func():
+		if partida.red != null and partida.red.espectador():
+			partida.red.vista = 0 if partida.red.vista == 2 else 2
+			partida.red.vista_espectador())
 	ball.body_entered.connect(_contacto_saque)
 	if usar_rodadura_del_perfil:
 		var f := preload("res://scripts/fisica_bola.gd")
@@ -195,6 +205,10 @@ func _encuadrar() -> void:
 
 
 func alternar_cenital() -> void:
+	if partida.red != null and partida.red.espectador():
+		partida.red.vista = 0 if partida.red.vista == 1 else 1
+		partida.red.vista_espectador()
+		return
 	if not partida.permite_input_humano() or is_waiting_for_ball or camara_en_transicion() or pivote.is_dragging_camera:
 		return
 	cancelar_apuntado()

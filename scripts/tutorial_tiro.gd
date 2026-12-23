@@ -15,6 +15,9 @@ var fondo: StyleBoxFlat
 var altura_punta := 0.0
 
 func _ready() -> void:
+	if FileAccess.file_exists("user://tutorial_visto"):
+		queue_free()
+		return
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	fondo = Estilo.cartel()
@@ -36,6 +39,11 @@ func _ready() -> void:
 
 func _process(_delta: float) -> void:
 	visible = _actualizar_cartel()
+	if visible and not has_meta("visto"):
+		var archivo := FileAccess.open("user://tutorial_visto", FileAccess.WRITE)
+		if archivo:
+			archivo.store_8(1)
+			set_meta("visto", true)
 
 
 func _actualizar_cartel() -> bool:
