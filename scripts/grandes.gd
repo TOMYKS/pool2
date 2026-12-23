@@ -26,7 +26,7 @@ func activar_bolas_grandes() -> void:
 		return
 
 	var factor := clampf(multiplicador_tamano, 2.0, 3.0)
-	for nodo in get_tree().get_nodes_in_group("bolas_color"):
+	for nodo in preload("res://scripts/mesa_grupos.gd").obtener(self):
 		var bola := nodo as RigidBody3D
 		if bola == null or bola.is_queued_for_deletion():
 			continue

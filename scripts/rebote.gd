@@ -20,7 +20,7 @@ func obtener_mesh(nodo_bola: Node) -> MeshInstance3D:
 
 func activar_bolas_rebotonas():
 	powerup_rebote_activo = true
-	var bolas = get_tree().get_nodes_in_group("bolas_color")
+	var bolas = preload("res://scripts/mesa_grupos.gd").obtener(self)
 	
 	for bola in bolas:
 		bola.set_meta("rebote_extra_banda", true)
@@ -34,7 +34,7 @@ func activar_bolas_rebotonas():
 
 func desactivar_bolas_rebotonas():
 	powerup_rebote_activo = false
-	var bolas = get_tree().get_nodes_in_group("bolas_color")
+	var bolas = preload("res://scripts/mesa_grupos.gd").obtener(self)
 	
 	for bola in bolas:
 		bola.remove_meta("rebote_extra_banda")

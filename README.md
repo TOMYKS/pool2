@@ -1,6 +1,13 @@
 # Simply Pool
 
-Billar 3D para jugar contra la CPU o con otra persona en la misma computadora.
+Billar 3D para jugar contra la CPU, de a dos en una computadora o en solitario.
+
+## Modos
+
+- **Clásico**. Bola 8 sin poderes.
+- **Caos**. Bola 8 con una selección de poderes por partida.
+- **Contrarreloj**. Elegí 1, 3, 5 o 10 minutos por jugador. El tiempo es acumulado y se detiene durante el movimiento de las bolas y las pausas. Si el reloj llega a cero, gana el rival.
+- **Desafíos**. Seis mesas individuales con objetivos y un límite de tiros. Una falta termina el intento. Podés reintentar desde la pausa y consultar tus mejores marcas en la lista de desafíos.
 
 ## Controles
 
@@ -11,8 +18,16 @@ Billar 3D para jugar contra la CPU o con otra persona en la misma computadora.
 | Apuntar y golpear | Mantené el clic izquierdo sobre la blanca, llevá el taco hacia atrás y después empujalo hacia adelante sin soltar. Apuntá al centro para un golpe recto o hacia un borde para darle efecto. |
 | Regular la fuerza | La marca verde indica un golpe suave, la amarilla uno medio y la roja uno fuerte. Soltá el clic para cancelar el tiro. |
 | Colocar la blanca tras una falta | Hacé clic en un lugar libre del paño. |
-| Pausar | Presioná **Esc**. La lamparita del menú prende o apaga las luces del bar. |
-| Jugar con o sin poderes | Elegí la opción de power-ups al crear la partida. |
+| Ver la mesa desde arriba | Presioná **V** o usá el botón de cámara de la esquina inferior derecha para alternar la vista cenital. Con la blanca en mano, hacé clic para colocarla. Al preparar un tiro, hacé clic en la mesa para orientar la cámara hacia ese punto y volver al taco. |
+| Mostrar la trayectoria | En **Ajustes** activá **Guía de trayectoria**. Está apagada por defecto. Estima el recorrido de la blanca hasta el primer choque según la fuerza y el efecto. |
+| Pausar | Presioná **Esc** para consultar la última falta. La lamparita del menú prende o apaga las luces del bar. |
+| Jugar con o sin poderes | Elegí Caos o Clásico al iniciar una partida local. |
+
+## Rivales y opciones
+
+En **Juego local** podés elegir dos jugadores locales, un rival concreto, **CPU aleatoria** o **Sortear entre elegidos**. Nico conserva el juego clásico, Lola busca el activador, Inés prefiere tiros seguros, Bruno se arriesga, Valentina calcula cortes y Santi está aprendiendo. En **Caos → Elegir poderes** marcá los que querés para esa partida. La revancha conserva el rival y la selección.
+
+Al disparar, la cámara elige uno de los dos lados largos. La vista se abre con una transición animada en todos los tiros, incluso en el saque.
 
 ## Reglas básicas
 
@@ -35,5 +50,9 @@ El activador **?** puede aparecer una vez asignados los grupos y después de que
 | Pared | Agrega una barrera que rebota las bolas. |
 | Bolas invisibles | Oculta las bolas de color y deja sus sombras como pista. |
 | Bolas falsas | Permite que algunas bolas atraviesen a otras. |
-| Troneras bloqueadas | Tapa algunas o todas las troneras temporalmente. |
+| Troneras bloqueadas | Tapa hasta cinco troneras temporalmente. Siempre queda una abierta. |
 | Ochos malditos | Disfraza de negras las bolas de color y deja una visible por grupo. Si entra esa bola, se revela otra de su grupo si queda alguna.  |
+
+## Prueba de la mesa
+
+Desde la raíz del proyecto, ejecutá `godot --headless --fixed-fps 60 --script res://tests/mesa.gd`. Comprueba las seis bocas, las bandas y los límites del paño con 400 lanzamientos de la blanca.

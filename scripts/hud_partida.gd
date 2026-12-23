@@ -6,8 +6,6 @@ var partida: Node
 var fila: HBoxContainer
 var turno: Label
 var modo: Label
-var efecto: Label
-var mensaje: Label
 var icono_poder: TextureRect
 var duracion_poder: Label
 var nombre_poder: Label
@@ -16,6 +14,7 @@ var ultimo_icono := -1
 var jugadores: Array[Label] = []
 var grupos: Array[Label] = []
 var bolas: Array = []
+var atlas: Texture2D
 
 func etiqueta(padre: Node, tamano: int) -> Label:
 	var l := Label.new()
@@ -26,13 +25,13 @@ func etiqueta(padre: Node, tamano: int) -> Label:
 
 func _ready() -> void:
 	partida = get_parent().get_parent()
+	if DisplayServer.get_name() != "headless":
+		atlas = preload("res://scripts/bola_hud.gd").crear_atlas(self)
 	theme = Estilo.crear()
 	var caja = get_node("Margen/Contenido")
 	caja.add_theme_constant_override("separation", 0)
 	get_node("Margen").add_theme_constant_override("margin_top", 4)
 	get_node("Margen").add_theme_constant_override("margin_bottom", 4)
-	get_node("Margen/Contenido/Estado").hide()
-	get_node("Margen/Contenido/Detalle").hide()
 	var estilo := StyleBoxFlat.new()
 	estilo.bg_color = Color(Estilo.FONDO, 0.75)
 	estilo.border_color = Color(Estilo.ROSA, 0.65)
@@ -58,14 +57,12 @@ func _ready() -> void:
 	modo.add_theme_color_override("font_color", Estilo.SUAVE)
 	turno = etiqueta(cabecera, 22)
 	turno.add_theme_color_override("font_color", Estilo.ORO)
-	efecto = etiqueta(cabecera, 12)
-	mensaje = etiqueta(centro, 12)
-	for l in [modo, turno, efecto, mensaje]:
+	get_viewport().size_changed.connect(actualizar)
+	for l in [modo, turno]:
 		l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		l.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 		l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	modo.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	efecto.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	centro.custom_minimum_size.x = 400
 	# Los laterales ocupan menos y el turno recibe la mayor parte del centro.
 	turno.size_flags_stretch_ratio = 2.5
@@ -91,8 +88,6 @@ func _ready() -> void:
 	duracion_poder.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	duracion_poder.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	ficha_poder.hide()
-	mensaje.hide()
-	efecto.hide()
 	crear_jugador()
 
 func crear_jugador() -> void:
@@ -119,19 +114,20 @@ func crear_jugador() -> void:
 	var lista := []
 	for i in range(8):
 		var bola = preload("res://scripts/bola_hud.gd").new()
+		bola.atlas = atlas
 		rack.add_child(bola)
 		lista.append(bola)
 	bolas.append(lista)
-
-func _process(_delta: float) -> void:
-	actualizar()
 
 func actualizar() -> void:
 	if not partida.is_node_ready():
 		return
 	var r = partida.reglas
-	modo.text = "MODO: CON POWER-UPS" if partida.con_powerups else "MODO: SIN POWER-UPS"
-	if partida.terminada:
+	modo.text = partida.MODOS[partida.modo].to_upper()
+	if partida.red != null:
+		modo.text += "  ·  " + ("COMPETITIVA" if partida.competitivo else "ONLINE")
+		modo.text += "  ·  Sos " + partida.nombre_jugador(partida.asiento)
+	if partida.terminada and r.ganador > 0:
 		modo.text = "Ganó %s" % partida.nombre_jugador(r.ganador)
 	modo.add_theme_font_size_override("font_size", 18 if partida.terminada else 14)
 	modo.add_theme_color_override("font_color", Estilo.ORO if partida.terminada else Estilo.SUAVE)
@@ -139,7 +135,7 @@ func actualizar() -> void:
 	turno.text = "Turno: %s" % nombre
 	if r.saque:
 		turno.text += " · Saque"
-	if partida.terminada:
+	if partida.terminada and r.ganador > 0:
 		turno.text = "Ganó %s" % partida.nombre_jugador(r.ganador)
 	for i in range(2):
 		var grupo: int = r.grupos[i]
@@ -147,7 +143,9 @@ func actualizar() -> void:
 		jugadores[i].text = ("▸ " if jugador_activo else "") + partida.nombre_jugador(i + 1)
 		jugadores[i].tooltip_text = partida.nombre_jugador(i + 1)
 		_ajustar_tamano(jugadores[i], 26)
-		grupos[i].text = "Mesa abierta" if grupo == 0 else ("%s · %s" % ["Lisas" if grupo == 1 else "Rayadas", "Va por la 8" if r.pendientes(i + 1).is_empty() else "%d restantes" % r.pendientes(i + 1).size()])
+		var cantidad: int = r.pendientes(i + 1).size()
+		var objetivo := "Va por la 8" if cantidad == 0 else ("%d restante" if cantidad == 1 else "%d restantes") % cantidad
+		grupos[i].text = "Mesa abierta" if grupo == 0 else "%s · %s" % ["Lisas" if grupo == 1 else "Rayadas", objetivo]
 		var anotadas: Array[int] = []
 		for n in r.embocadas_partida:
 			if (grupo != 0 and n != 8 and r.grupo_de(n) == grupo) or (n == 8 and r.jugador_que_emboco_ocho == i + 1):
@@ -155,12 +153,16 @@ func actualizar() -> void:
 		for j in range(8):
 			var bola = bolas[i][j]
 			bola.numero = anotadas[j] if j < anotadas.size() else 0
-			bola.embocada = false
-			bola.queue_redraw()
-	# El turno se indica junto al nombre; no mostrar mensajes narrativos.
+	if partida.reto != null:
+		var reto = partida.reto
+		modo.text = reto.nivel.nombre
+		turno.text = reto.nivel.meta
+		grupos[0].text = "Sin faltas"
+		jugadores[1].text = "%d / %d" % [reto.usados, reto.nivel.tiros]
+		grupos[1].text = "Tiros usados"
+	if partida.modo == 2:
+		actualizar_reloj()
 	turno.visible = not partida.terminada
-	mensaje.hide()
-	efecto.hide()
 	var sistema = partida.sala.get_node_or_null("Powerups")
 	var activo: bool = partida.con_powerups and sistema != null and sistema.poder_actual != -1 and not partida.terminada
 	ficha_poder.visible = activo
@@ -182,3 +184,12 @@ func _ajustar_tamano(etiqueta_hud: Label, maximo: int) -> void:
 	while tamano > 14 and etiqueta_hud.size.x > 0 and fuente.get_string_size(etiqueta_hud.text, HORIZONTAL_ALIGNMENT_LEFT, -1, tamano).x > etiqueta_hud.size.x:
 		tamano -= 1
 	etiqueta_hud.add_theme_font_size_override("font_size", tamano)
+
+
+func actualizar_reloj() -> void:
+	for i in 2:
+		var s := ceili(partida.tiempo[i])
+		var nombre: String = partida.nombre_jugador(i + 1)
+		jugadores[i].text = "%s  %02d:%02d" % [nombre, s / 60, s % 60]
+		jugadores[i].add_theme_color_override("font_color", Estilo.ORO if partida.reglas.turno == i + 1 else Estilo.SUAVE)
+		_ajustar_tamano(jugadores[i], 26)

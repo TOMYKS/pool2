@@ -1,0 +1,267 @@
+extends SceneTree
+
+# Ejecutable independiente. Cada partida comparte el motor con las demás,
+# pero tiene su propio World3D y sus propias reglas.
+const Sala = preload("res://scenes/sala.tscn")
+const Estado = preload("res://online/estado.gd")
+const LIMITE := 64
+var entrada := TCPServer.new()
+var clientes := {}
+var privados := {}
+var mesas := []
+var perfiles := ConfigFile.new()
+var archivo := "user://ranking.cfg"
+var control := StreamPeerTCP.new()
+var puerto_control := 0
+var puerto := 9080
+var ip := "*"
+
+func _initialize() -> void:
+	for arg in OS.get_cmdline_user_args():
+		if arg.begins_with("--puerto="):
+			puerto = arg.get_slice("=", 1).to_int()
+		if arg.begins_with("--control="):
+			puerto_control = arg.get_slice("=", 1).to_int()
+		if arg.begins_with("--datos="):
+			archivo = arg.trim_prefix("--datos=")
+		if arg.begins_with("--ip="):
+			ip = arg.trim_prefix("--ip=")
+	var carga := perfiles.load(archivo)
+	if carga != OK and carga != ERR_FILE_NOT_FOUND:
+		push_error("No se pudo leer el ranking.")
+		quit(1)
+		return
+	if entrada.listen(puerto, ip) != OK:
+		push_error("Puerto ocupado o dirección inválida.")
+		quit(1)
+		return
+	if puerto_control > 0 and control.connect_to_host("127.0.0.1", puerto_control) != OK:
+		quit(1)
+		return
+	Engine.max_fps = 120
+	print("Simply Pool en ", ip, " puerto ", puerto)
+
+func _process(_delta: float) -> bool:
+	var ahora := Time.get_ticks_msec()
+	if puerto_control > 0:
+		control.poll()
+		if control.get_status() not in [StreamPeerTCP.STATUS_CONNECTED, StreamPeerTCP.STATUS_CONNECTING]:
+			return true
+	if entrada.is_connection_available():
+		var tcp := entrada.take_connection()
+		if clientes.size() < LIMITE:
+			tcp.set_no_delay(true)
+			var ws := WebSocketPeer.new()
+			ws.inbound_buffer_size = 8192
+			ws.heartbeat_interval = 5.0
+			if ws.accept_stream(tcp) == OK:
+				clientes[ws] = {"ws":ws, "perfil":"", "nombre":"", "codigo":"", "cola":"",
+					"modo":0, "mesa":null, "ultimo":ahora, "paquetes":0, "ventana":ahora}
+	for ws in clientes.keys():
+		var c: Dictionary = clientes[ws]
+		ws.poll()
+		if ws.get_ready_state() == WebSocketPeer.STATE_CLOSED or ahora - c.ultimo > 15000:
+			salir(c)
+			clientes.erase(ws)
+			continue
+		if ahora - c.ventana >= 1000:
+			c.paquetes = 0
+			c.ventana = ahora
+		while ws.get_available_packet_count() > 0:
+			var datos: PackedByteArray = ws.get_packet()
+			c.paquetes += 1
+			if c.paquetes > 30 or datos.size() > 1024 or not ws.was_string_packet():
+				ws.close(1008)
+				break
+			var mensaje = JSON.parse_string(datos.get_string_from_utf8())
+			if mensaje is Dictionary and mensaje.get("op") is String:
+				c.ultimo = ahora
+				recibir(c, mensaje)
+	for m in mesas.duplicate():
+		var p = m.sala.partida
+		if p.terminada:
+			finalizar(m)
+		elif ahora >= m.proximo or p.reglas.en_tiro != m.tirando:
+			m.tirando = p.reglas.en_tiro
+			m.proximo = ahora + (30 if m.tirando else 240)
+			var estado := Estado.capturar(m.sala)
+			for c in m.jugadores:
+				enviar(c, estado)
+	return false
+
+func enviar(c: Dictionary, datos: Dictionary) -> void:
+	if c.ws.get_ready_state() == WebSocketPeer.STATE_OPEN:
+		if c.ws.get_current_outbound_buffered_amount() > 45000:
+			c.ws.close(1008)
+			return
+		c.ws.send(var_to_bytes(datos))
+
+func error(c: Dictionary, texto: String) -> void:
+	enviar(c, {"op":"error", "texto":texto})
+
+func recibir(c: Dictionary, d: Dictionary) -> void:
+	if d.op == "ping":
+		enviar(c, {"op":"pong"})
+		return
+	if c.mesa != null:
+		jugar(c, d)
+		return
+	if c.perfil.is_empty():
+		if d.op != "hola" or not d.get("token") is String or d.token.length() != 64 or not d.token.is_valid_hex_number():
+			error(c, "Perfil inválido.")
+			return
+		if not d.get("nombre") is String or d.nombre.strip_edges().is_empty():
+			error(c, "Ingresá un nombre.")
+			return
+		var id: String = d.token.sha256_text()
+		for otro in clientes.values():
+			if otro.perfil == id:
+				error(c, "Este perfil ya está conectado.")
+				return
+		c.perfil = id
+		c.nombre = d.nombre.strip_escapes().strip_edges().left(18)
+		enviar(c, {"op":"listo"})
+		return
+	if not c.cola.is_empty() or not c.codigo.is_empty():
+		return
+	if d.op == "unir":
+		if not d.get("codigo") is String or not privados.has(d.codigo):
+			error(c, "El código no corresponde a una sala abierta.")
+			return
+		var host: Dictionary = privados[d.codigo]
+		privados.erase(d.codigo)
+		host.codigo = ""
+		empezar(host, c, false)
+		return
+	if d.get("modo") not in [0.0, 1.0, 2.0]:
+		error(c, "Modo inválido.")
+		return
+	c.modo = int(d.modo)
+	match d.op:
+		"ranking":
+			ranking(c)
+		"crear":
+			var codigo := ""
+			while codigo.is_empty() or privados.has(codigo):
+				codigo = Crypto.new().generate_random_bytes(3).hex_encode().to_upper()
+			c.codigo = codigo
+			privados[codigo] = c
+			enviar(c, {"op":"sala", "codigo":codigo})
+		"normal", "competitiva":
+			for otro in clientes.values():
+				if otro.cola == d.op and otro.modo == c.modo:
+					empezar(otro, c, d.op == "competitiva")
+					return
+			c.cola = d.op
+			enviar(c, {"op":"espera"})
+
+func empezar(a: Dictionary, b: Dictionary, ranked: bool) -> void:
+	a.cola = ""
+	b.cola = ""
+	b.modo = a.modo
+	var jugadores := [a, b]
+	jugadores.shuffle()
+	var vista := SubViewport.new()
+	vista.own_world_3d = true
+	vista.render_target_update_mode = SubViewport.UPDATE_DISABLED
+	root.add_child(vista)
+	var sala = Sala.instantiate()
+	sala.arbitro = true
+	vista.add_child(sala)
+	var p = sala.partida
+	p.nombres = [jugadores[0].nombre, jugadores[1].nombre]
+	if p.nombres[0] == p.nombres[1]:
+		p.nombres[1] += " (2)"
+	p.modo = a.modo
+	p.competitivo = ranked
+	p.con_powerups = p.modo == 1
+	p.comenzar_partida(false)
+	if p.con_powerups:
+		sala.get_node("Powerups").alternar_sistema()
+	var m := {"jugadores":jugadores, "sala":sala, "proximo":0, "tirando":false}
+	mesas.append(m)
+	for i in 2:
+		var c: Dictionary = jugadores[i]
+		c.mesa = m
+		c.asiento = i + 1
+		enviar(c, {"op":"inicio", "asiento":i + 1, "nombres":p.nombres, "modo":p.modo,
+			"competitivo":ranked, "estado":Estado.capturar(sala)})
+
+func vector(datos) -> Variant:
+	if not datos is Array or datos.size() != 3:
+		return null
+	for n in datos:
+		if not n is float or not is_finite(n) or absf(n) > 1000:
+			return null
+	return Vector3(datos[0], datos[1], datos[2])
+
+func jugar(c: Dictionary, d: Dictionary) -> void:
+	var sala = c.mesa.sala
+	var p = sala.partida
+	if p.terminada or p.reglas.turno != c.asiento or p.reglas.en_tiro:
+		enviar(c, {"op":"rechazo"})
+		return
+	if d.op == "colocar" and p.bola_en_mano:
+		var punto = vector(d.get("punto"))
+		if punto != null and p.colocar_blanca(punto):
+			c.mesa.proximo = 0
+			return
+	elif d.op == "tiro" and p.puede_apuntar():
+		var dir = vector(d.get("dir"))
+		var contacto = vector(d.get("contacto"))
+		var fuerza = d.get("fuerza")
+		if dir != null and contacto != null and fuerza is float and fuerza > 0 and fuerza <= sala._limite_potencia_actual() + 0.001:
+			if absf(dir.length() - 1) < 0.001 and absf(dir.y) < 0.001 and absf(contacto.length() - sala.ball_radius) < 0.005 and dir.dot(contacto) <= 0.001:
+				var punto: Vector3 = sala.ball.global_position + contacto
+				sala.taco.global_position = punto - dir * sala.cue_initial_distance
+				sala.taco.look_at(punto, Vector3.UP)
+				sala.taco.get_node("Visual").preparar(punto, sala.cue_initial_distance + sala.cue_max_pullback)
+				sala.aplicar_golpe(dir, fuerza, punto)
+				sala.cancelar_apuntado()
+				sala.tiro_iniciado.emit()
+				sala.is_waiting_for_ball = true
+				sala.time_since_hit = 0.0
+				return
+	enviar(c, {"op":"rechazo"})
+
+func elo(c: Dictionary) -> int:
+	return perfiles.get_value(str(c.modo), c.perfil, {}).get("elo", 1000)
+
+func ranking(c: Dictionary) -> void:
+	var lista := []
+	var clave := str(c.modo)
+	if perfiles.has_section(clave):
+		for id in perfiles.get_section_keys(clave):
+			var dato: Dictionary = perfiles.get_value(clave, id)
+			lista.append({"nombre":dato.nombre, "elo":dato.elo, "yo":id == c.perfil})
+	lista.sort_custom(func(a,b): return a.elo > b.elo)
+	var puesto := lista.find_custom(func(item): return item.yo) + 1
+	enviar(c, {"op":"ranking", "lista":lista.slice(0, 10), "puesto":puesto, "elo":elo(c)})
+
+func finalizar(m: Dictionary) -> void:
+	var p = m.sala.partida
+	var gana: Dictionary = m.jugadores[p.reglas.ganador - 1]
+	var pierde: Dictionary = m.jugadores[2 - p.reglas.ganador]
+	var puntos := 0
+	var guardado := true
+	if p.competitivo:
+		puntos = maxi(1, roundi(32.0 / (1.0 + pow(10.0, (elo(gana) - elo(pierde)) / 400.0))))
+		for c in m.jugadores:
+			var nuevo := elo(c) + (puntos if c.asiento == p.reglas.ganador else -puntos)
+			perfiles.set_value(str(p.modo), c.perfil, {"nombre":c.nombre, "elo":nuevo})
+		guardado = perfiles.save(archivo) == OK
+	for c in m.jugadores:
+		c.mesa = null
+		enviar(c, {"op":"fin", "ganador":p.reglas.ganador, "texto":p._mensaje, "elo":elo(c),
+			"delta":puntos if c.asiento == p.reglas.ganador else -puntos, "guardado":guardado})
+	mesas.erase(m)
+	m.sala.get_parent().queue_free()
+
+func salir(c: Dictionary) -> void:
+	privados.erase(c.codigo)
+	c.cola = ""
+	if c.mesa != null:
+		var p = c.mesa.sala.partida
+		if not p.terminada:
+			p.terminar(3 - c.asiento, "%s abandonó la partida." % c.nombre)
+		finalizar(c.mesa)

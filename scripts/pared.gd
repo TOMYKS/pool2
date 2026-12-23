@@ -5,7 +5,7 @@ var sala: Node3D
 ## Misma tecla de prueba que los demás power-ups.
 @export var tecla_activacion: Key = KEY_SPACE
 
-const ALTURA_PANO := 4.1761234
+const ALTURA_PANO := preload("res://scripts/fisica_bola.gd").ALTURA_PANO
 const GROSOR := 0.18
 const ALTURA := 1.2
 const MARGEN_BOLAS := 0.15
@@ -52,8 +52,8 @@ func _physics_process(_delta: float) -> void:
 func activar_pared() -> bool:
 	if powerup_pared_activo:
 		return true
-	var bolas := get_tree().get_nodes_in_group("bolas_color")
-	bolas.append_array(get_tree().get_nodes_in_group("blanca"))
+	var bolas := preload("res://scripts/mesa_grupos.gd").obtener(self)
+	bolas.append_array(preload("res://scripts/mesa_grupos.gd").obtener(self, &"blanca"))
 	# Reunimos posiciones válidas en las dos orientaciones antes de sortear.
 	var candidatas: Array[Vector2] = []
 	for eje in range(2):

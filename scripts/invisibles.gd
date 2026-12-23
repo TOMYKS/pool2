@@ -8,7 +8,7 @@ func obtener_mesh(nodo_bola: Node) -> MeshInstance3D:
 	return null
 
 func activar_bolas_invisibles():
-	var bolas = get_tree().get_nodes_in_group("bolas_color")
+	var bolas = preload("res://scripts/mesa_grupos.gd").obtener(self)
 	
 	for bola in bolas:
 		var mesh = obtener_mesh(bola)
@@ -16,7 +16,7 @@ func activar_bolas_invisibles():
 			mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY
 
 func desactivar_bolas_invisibles():
-	var bolas = get_tree().get_nodes_in_group("bolas_color")
+	var bolas = preload("res://scripts/mesa_grupos.gd").obtener(self)
 	
 	for bola in bolas:
 		var mesh = obtener_mesh(bola)

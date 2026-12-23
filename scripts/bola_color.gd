@@ -23,7 +23,6 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 	_velocidad_anterior = state.linear_velocity
 
 func _physics_process(delta: float) -> void:
-	preload("res://scripts/fisica_bola.gd").anticipar_contactos(self, delta)
 	_reposo.actualizar(self, delta)
 
 # Referencia rápida al nodo de sonido que acabamos de crear

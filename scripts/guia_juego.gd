@@ -8,7 +8,7 @@ const PODERES := [
 	["pared", "Pared", "Una barrera cambia la mesa", "Aparece una pared que rebota las bolas. Jugá dentro del sector en el que quedó la blanca."],
 	["invisibles", "Bolas invisibles", "Seguí las sombras", "Las bolas de color dejan de verse, pero siguen ahí. Sus sombras ayudan a encontrarlas."],
 	["fantasmas", "Bolas falsas", "No todo choque es un choque", "Algunas bolas pueden atravesar otras. Siguen interactuando con la mesa."],
-	["troneras", "Troneras bloqueadas", "Buscá una entrada libre", "Se tapan troneras al azar: un lado, algunas o todas. Las tapas rebotan las bolas hasta que termine el efecto."],
+	["troneras", "Troneras bloqueadas", "Buscá una entrada libre", "Se tapan troneras al azar: siempre queda al menos una libre. Las tapas rebotan las bolas hasta que termine el efecto."],
 	["ochos", "Ochos malditos", "Elegí bien tu objetivo", "Solo queda una bola visible de cada grupo. Embocar la propia revela otra mientras dure el poder.
 
 Si aún te quedan bolas: tocar primero un falso 8 es falta y embocar un 8 pierde.
@@ -73,11 +73,14 @@ func mostrar(numero: int) -> void:
 	match numero:
 		0:
 			nota("1 · Apuntá", "Flechas o clic derecho + arrastrar: girar la cámara.
-Rueda del ratón: acercar o alejar.")
+Rueda del ratón: acercar o alejar.
+Presioná V o hacé clic en la cámara de la esquina para ver la mesa desde arriba o colocar la blanca. Desde arriba, hacé clic para orientar el taco.
+En Ajustes podés activar la guía hasta el primer choque.")
 			nota("2 · Prepará el golpe", "Mantené clic izquierdo sobre la blanca y retirá el taco. Elegí el centro para un golpe recto o un borde para agregar efecto.")
 			nota("3 · Avanzá y golpeá", "Más recorrido continuo = más fuerza.
 La marca pasa de verde a amarillo y rojo.
 Frenar o retroceder reinicia la potencia; soltar cancela.")
+			nota("Modos", "Clásico sigue las reglas de bola 8. En Caos elegís los poderes. En Contrarreloj cada jugador consume su tiempo mientras prepara el tiro o coloca la blanca. En Desafíos, cumplí el objetivo sin faltas antes de quedarte sin tiros.")
 			nota("A mano", "Escape: abrir el menú de pausa.
 Bola en mano: clic en un lugar libre del paño.")
 		1:
@@ -94,7 +97,7 @@ Negra antes de tiempo, fuera de la mesa o con falta: perdés. Negra + blanca tam
 			mostrar_poder()
 
 func mostrar_poder() -> void:
-	nota("Cualquier bola puede activar un poder", "Si la blanca o una bola de color toca el activador ?, se activa un poder. Activá los poderes al crear la partida. Cada poder es sorpresa y dura 1–3 tiros posteriores al de recogida. Aparece después de asignar grupos y completar un tiro de cada jugador.")
+	nota("Cualquier bola puede activar un poder", "Si la blanca o una bola de color toca el activador ?, se activa un poder. Elegí Caos para jugar con poderes. Cada poder es sorpresa y dura 1–3 tiros posteriores al de recogida. Aparece después de asignar grupos y completar un tiro de cada jugador.")
 	var grilla := GridContainer.new()
 	grilla.columns = 4
 	grilla.add_theme_constant_override("h_separation", 8)

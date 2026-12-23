@@ -58,16 +58,6 @@ layout_mode = 2
 mouse_filter = 2
 theme_override_constants/separation = 8
 
-[node name="Estado" type="Label" parent="HUD/Panel/Margen/Contenido" unique_id=617821126]
-layout_mode = 2
-theme_override_font_sizes/font_size = 20
-
-[node name="Detalle" type="Label" parent="HUD/Panel/Margen/Contenido" unique_id=2025641654]
-custom_minimum_size = Vector2(360, 0)
-layout_mode = 2
-theme_override_font_sizes/font_size = 16
-autowrap_mode = 2
-
 [node name="SonidoWin" type="AudioStreamPlayer" parent="." unique_id=176790986]
 stream = ExtResource("2_xp6uk")
 volume_db = -7.0

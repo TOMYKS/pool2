@@ -403,12 +403,12 @@ editor_description = "Modelos, pano, bandas y geometria de las seis troneras."
 editor_description = "Blanca y quince bolas de color; conservan su fisica y armado manual."
 
 [node name="Ball0" parent="Bolas" unique_id=596734405 groups=["blanca"] instance=ExtResource("2_mteyr")]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 2.821, 4.3171234, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 2.821, 4.328, 0)
 contact_monitor = true
 max_contacts_reported = 1
 
 [node name="Ball1" type="RigidBody3D" parent="Bolas" unique_id=946964474 groups=["bolas_color"]]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.58, 4.317959, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.58, 4.328, 0)
 physics_material_override = SubResource("PhysicsMaterial_mteyr")
 continuous_cd = true
 contact_monitor = true
@@ -431,7 +431,7 @@ stream = ExtResource("27_s1q4q")
 stream = ExtResource("25_obnxk")
 
 [node name="Ball2" type="RigidBody3D" parent="Bolas" unique_id=133560216 groups=["bolas_color"]]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -2.0713332, 4.317959, 0.28367132)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -2.0713332, 4.328, 0.28367132)
 physics_material_override = SubResource("PhysicsMaterial_mteyr")
 continuous_cd = true
 contact_monitor = true
@@ -454,7 +454,7 @@ stream = ExtResource("27_s1q4q")
 stream = ExtResource("25_obnxk")
 
 [node name="Ball3" type="RigidBody3D" parent="Bolas" unique_id=593540977 groups=["bolas_color"]]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -2.5626662, 4.317959, -0.28367132)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -2.5626662, 4.328, -0.28367132)
 physics_material_override = SubResource("PhysicsMaterial_mteyr")
 continuous_cd = true
 contact_monitor = true
@@ -477,7 +477,7 @@ stream = ExtResource("27_s1q4q")
 stream = ExtResource("25_obnxk")
 
 [node name="Ball4" type="RigidBody3D" parent="Bolas" unique_id=1891736032 groups=["bolas_color"]]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -2.3169997, 4.317959, -0.42550698)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -2.3169997, 4.328, -0.42550698)
 physics_material_override = SubResource("PhysicsMaterial_mteyr")
 continuous_cd = true
 contact_monitor = true
@@ -500,7 +500,7 @@ stream = ExtResource("27_s1q4q")
 stream = ExtResource("25_obnxk")
 
 [node name="Ball5" type="RigidBody3D" parent="Bolas" unique_id=400224148 groups=["bolas_color"]]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.8256665, 4.317959, -0.14183566)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.8256665, 4.328, -0.14183566)
 physics_material_override = SubResource("PhysicsMaterial_mteyr")
 continuous_cd = true
 contact_monitor = true
@@ -523,7 +523,7 @@ stream = ExtResource("27_s1q4q")
 stream = ExtResource("25_obnxk")
 
 [node name="Ball6" type="RigidBody3D" parent="Bolas" unique_id=1598605605 groups=["bolas_color"]]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -2.5626662, 4.317959, 0.56734264)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -2.5626662, 4.328, 0.56734264)
 physics_material_override = SubResource("PhysicsMaterial_mteyr")
 continuous_cd = true
 contact_monitor = true
@@ -546,7 +546,7 @@ stream = ExtResource("27_s1q4q")
 stream = ExtResource("25_obnxk")
 
 [node name="Ball7" type="RigidBody3D" parent="Bolas" unique_id=1744184685 groups=["bolas_color"]]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -2.3169997, 4.317959, 0.14183566)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -2.3169997, 4.328, 0.14183566)
 physics_material_override = SubResource("PhysicsMaterial_mteyr")
 continuous_cd = true
 contact_monitor = true
@@ -569,7 +569,7 @@ stream = ExtResource("27_s1q4q")
 stream = ExtResource("25_obnxk")
 
 [node name="Ball8" type="RigidBody3D" parent="Bolas" unique_id=1586697203 groups=["bolas_color"]]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -2.0713332, 4.317959, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -2.0713332, 4.328, 0)
 physics_material_override = SubResource("PhysicsMaterial_mteyr")
 continuous_cd = true
 contact_monitor = true
@@ -592,7 +592,7 @@ stream = ExtResource("27_s1q4q")
 stream = ExtResource("25_obnxk")
 
 [node name="Ball9" type="RigidBody3D" parent="Bolas" unique_id=1194143713 groups=["bolas_color"]]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -2.3169997, 4.317959, 0.42550698)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -2.3169997, 4.328, 0.42550698)
 physics_material_override = SubResource("PhysicsMaterial_mteyr")
 continuous_cd = true
 contact_monitor = true
@@ -615,7 +615,7 @@ stream = ExtResource("27_s1q4q")
 stream = ExtResource("25_obnxk")
 
 [node name="Ball10" type="RigidBody3D" parent="Bolas" unique_id=2029226822 groups=["bolas_color"]]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -2.0713332, 4.317959, -0.28367132)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -2.0713332, 4.328, -0.28367132)
 physics_material_override = SubResource("PhysicsMaterial_mteyr")
 continuous_cd = true
 contact_monitor = true
@@ -638,7 +638,7 @@ stream = ExtResource("27_s1q4q")
 stream = ExtResource("25_obnxk")
 
 [node name="Ball11" type="RigidBody3D" parent="Bolas" unique_id=1011331708 groups=["bolas_color"]]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.8256665, 4.317959, 0.14183566)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.8256665, 4.328, 0.14183566)
 physics_material_override = SubResource("PhysicsMaterial_mteyr")
 continuous_cd = true
 contact_monitor = true
@@ -661,7 +661,7 @@ stream = ExtResource("27_s1q4q")
 stream = ExtResource("25_obnxk")
 
 [node name="Ball12" type="RigidBody3D" parent="Bolas" unique_id=96526948 groups=["bolas_color"]]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -2.5626662, 4.317959, -0.56734264)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -2.5626662, 4.328, -0.56734264)
 physics_material_override = SubResource("PhysicsMaterial_mteyr")
 continuous_cd = true
 contact_monitor = true
@@ -684,7 +684,7 @@ stream = ExtResource("27_s1q4q")
 stream = ExtResource("25_obnxk")
 
 [node name="Ball13" type="RigidBody3D" parent="Bolas" unique_id=1737047792 groups=["bolas_color"]]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -2.5626662, 4.317959, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -2.5626662, 4.328, 0)
 physics_material_override = SubResource("PhysicsMaterial_mteyr")
 continuous_cd = true
 contact_monitor = true
@@ -707,7 +707,7 @@ stream = ExtResource("27_s1q4q")
 stream = ExtResource("25_obnxk")
 
 [node name="Ball14" type="RigidBody3D" parent="Bolas" unique_id=1320554984 groups=["bolas_color"]]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -2.3169997, 4.317959, -0.14183566)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -2.3169997, 4.328, -0.14183566)
 physics_material_override = SubResource("PhysicsMaterial_mteyr")
 continuous_cd = true
 contact_monitor = true
@@ -730,7 +730,7 @@ stream = ExtResource("27_s1q4q")
 stream = ExtResource("25_obnxk")
 
 [node name="Ball15" type="RigidBody3D" parent="Bolas" unique_id=1903657130 groups=["bolas_color"]]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -2.5626662, 4.317959, 0.28367132)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -2.5626662, 4.328, 0.28367132)
 physics_material_override = SubResource("PhysicsMaterial_mteyr")
 continuous_cd = true
 contact_monitor = true
@@ -818,7 +818,6 @@ editor_description = "Musica espacial y efectos globales. Los choques viven en c
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 25.98952, 3.2644315, -19.558825)
 stream = ExtResource("22_j3qns")
 unit_size = 8.0
-autoplay = true
 panning_strength = 2.0
 
 [node name="SonidoTaco" type="AudioStreamPlayer" parent="Audio" unique_id=1657032163]

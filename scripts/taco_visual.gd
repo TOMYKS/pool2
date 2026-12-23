@@ -63,7 +63,7 @@ func _recorrido_libre(retiro_maximo: float, consulta: PhysicsShapeQueryParameter
 	consulta.collision_mask = 3
 	consulta.margin = 0.0
 	var excluidos: Array[RID] = [cuerpo.get_rid()]
-	for blanca in get_tree().get_nodes_in_group("blanca"):
+	for blanca in preload("res://scripts/mesa_grupos.gd").obtener(self, &"blanca"):
 		excluidos.append(blanca.get_rid())
 	consulta.exclude = excluidos
 	var sala := cuerpo.get_parent().get_parent()

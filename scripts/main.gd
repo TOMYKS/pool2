@@ -1,5 +1,7 @@
 extends Node3D
 
+var arbitro := false
+
 signal tiro_iniciado
 signal tiro_finalizado
 
@@ -16,6 +18,8 @@ const ReposoBola = preload("res://scripts/reposo_bola.gd")
 @onready var sonido_pocket = $Audio/SonidoPocket
 @onready var partida = $Partida
 
+var cenital: Camera3D
+var trayectoria: Node2D
 var time_since_hit: float = 0.0
 var _tiempo_en_reposo: float = 0.0
 var impact_point_global: Vector3
@@ -58,6 +62,7 @@ var _material_potencia: StandardMaterial3D
 ## Duración del viaje entre la cámara de apuntado y la vista general (0 = corte).
 @export_group("Transiciones de camara")
 @export_range(0.0, 3.0, 0.05) var camera_transition_seconds: float = 0.65
+var _vista_larga: Transform3D
 var _camara_viaje: Camera3D
 var _destino_camara: Camera3D
 var _tween_camara: Tween
@@ -67,7 +72,20 @@ func camara_en_transicion() -> bool:
 	return _tween_camara != null and _tween_camara.is_running()
 
 
-func cambiar_camara(destino: Camera3D) -> void:
+func mostrar_tiro() -> void:
+	# +Z es la espalda de la cámara. Solo desempatar por posición
+	# cuando la mirada es paralela a las dos bandas largas.
+	var atras: Vector3 = $Camaras.global_basis.inverse() * camera.global_basis.z
+	var lado: float = atras.z
+	if is_zero_approx(lado):
+		lado = $Camaras.to_local(camera.global_position).z
+	camera_mesa.transform = _vista_larga.rotated(Vector3.UP, PI) if lado < 0.0 else _vista_larga
+	cambiar_camara(camera_mesa)
+
+
+func cambiar_camara(destino: Camera3D, corte := false) -> void:
+	if arbitro:
+		return
 	if camara_en_transicion() and _destino_camara == destino:
 		return
 	var actual := get_viewport().get_camera_3d()
@@ -76,11 +94,11 @@ func cambiar_camara(destino: Camera3D) -> void:
 	if _tween_camara != null:
 		_tween_camara.kill()
 	_destino_camara = destino
-	if actual == null or camera_transition_seconds <= 0.0:
-		destino.make_current()
-		return
 	if destino == camera:
 		pivote.global_position = ball.global_position
+	if corte or actual == null or actual == cenital or camera_transition_seconds <= 0.0:
+		destino.make_current()
+		return
 	var origen := actual.global_transform
 	var fov_origen := actual.fov
 	if _camara_viaje == null:
@@ -94,22 +112,56 @@ func cambiar_camara(destino: Camera3D) -> void:
 	_camara_viaje.cull_mask = destino.cull_mask
 	_camara_viaje.environment = destino.environment
 	_camara_viaje.make_current()
-	# Trayecto recto como una cámara en cable, con arranque y frenado suaves.
+	var salida := actual == camera and destino == camera_mesa
+	var duracion := camera_transition_seconds
+	if salida:
+		duracion = maxf(duracion, 0.56)
+	var altura := ball.global_position.y
+	var frente := -destino.global_basis.z
+	var centro := destino.global_position + frente * ((altura - destino.global_position.y) / minf(frente.y, -0.01))
+	# Interpolar el ángulo por el arco corto, independientemente de los rebotes.
+	var espalda := origen.basis.z
+	var giro := atan2(espalda.x, espalda.z)
+	var giro_final := atan2(-frente.x, -frente.z)
+	var distancia := origen.origin.distance_to(ball.global_position)
+	var distancia_final := destino.global_position.distance_to(centro)
+	var foco_inicial := origen.origin - espalda * distancia
 	_tween_camara = create_tween().set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
 	_tween_camara.tween_method(func(peso: float):
-		_camara_viaje.global_transform = origen.interpolate_with(destino.global_transform, peso)
+		if salida:
+			var angulo := lerp_angle(giro, giro_final, peso)
+			var elevacion := lerpf(asin(clampf(espalda.y, -1.0, 1.0)), asin(-frente.y), peso)
+			var base := Basis(Vector3.UP, angulo) * Basis(Vector3.RIGHT, -elevacion)
+			var foco := foco_inicial.lerp(centro, peso)
+			var radio := lerpf(distancia, distancia_final, peso)
+			_camara_viaje.global_transform = Transform3D(base, foco + base.z * radio)
+		else:
+			_camara_viaje.global_transform = origen.interpolate_with(destino.global_transform, peso)
 		_camara_viaje.fov = lerpf(fov_origen, destino.fov, peso)
-	, 0.0, 1.0, camera_transition_seconds)
+	, 0.0, 1.0, duracion)
 	_tween_camara.tween_callback(destino.make_current)
 
 # --- CONFIGURACIN DE SPIN (Arcade) ---
 ## Radio de la bola (debe coincidir con el CollisionShape3D SphereShape3D)
 @export_group("Efecto de la blanca")
 @export var ball_radius: float = 0.14
-## Torque mÃ¡ximo permitido (clamp) para evitar spins absurdos
-@export var max_torque: float = 3.0
 
 func _ready() -> void:
+	_vista_larga = camera_mesa.transform
+	cenital = Camera3D.new()
+	cenital.name = "Cenital"
+	$Camaras.add_child(cenital)
+	cenital.projection = Camera3D.PROJECTION_ORTHOGONAL
+	cenital.rotation_degrees.x = -90.0
+	get_viewport().size_changed.connect(_encuadrar)
+	_encuadrar()
+	trayectoria = preload("res://scripts/trayectoria.gd").new()
+	$Partida/HUD.add_child(trayectoria)
+	trayectoria.sala = self
+	var boton := preload("res://scripts/boton_camara.gd").new()
+	boton.sala = self
+	$Partida/HUD.add_child(boton)
+	boton.pressed.connect(alternar_cenital)
 	ball.body_entered.connect(_contacto_saque)
 	if usar_rodadura_del_perfil:
 		var f := preload("res://scripts/fisica_bola.gd")
@@ -117,8 +169,8 @@ func _ready() -> void:
 	preload("res://scripts/fisica_bola.gd").preparar_mesa($Mesa)
 	var azar_triangulo := RandomNumberGenerator.new()
 	azar_triangulo.randomize()
-	preload("res://scripts/armado_triangulo.gd").preparar(get_tree().get_nodes_in_group("bolas_color"), variacion_triangulo, angulo_triangulo, azar_triangulo, separacion_triangulo)
-	for bola in [ball] + get_tree().get_nodes_in_group("bolas_color"):
+	preload("res://scripts/armado_triangulo.gd").preparar(preload("res://scripts/mesa_grupos.gd").obtener(self), variacion_triangulo, angulo_triangulo, azar_triangulo, separacion_triangulo)
+	for bola in [ball] + preload("res://scripts/mesa_grupos.gd").obtener(self):
 		bola.velocidad_vertical_maxima = velocidad_vertical_maxima_color
 		bola.desaceleracion_rodadura = desaceleracion_rodadura
 		bola.roce_velocidad = roce_velocidad
@@ -133,7 +185,28 @@ func _ready() -> void:
 	taco.collision_layer = 0
 
 
+func _encuadrar() -> void:
+	var tamano := get_viewport().get_visible_rect().size
+	# Mantener también las esquinas cercanas en pantalla en ventanas angostas.
+	camera_mesa.fov = rad_to_deg(2.0 * atan(maxf(tan(deg_to_rad(31.0)), 1.01 * tamano.y / maxf(tamano.x, 1.0))))
+	cenital.size = maxf(8.15, 11.2 * tamano.y / maxf(tamano.x, 1.0))
+	# Reservar la franja superior para el marcador, por debajo de las lámparas.
+	cenital.position = Vector3(0, 7.1, -cenital.size * 0.078)
+
+
+func alternar_cenital() -> void:
+	if not partida.permite_input_humano() or is_waiting_for_ball or camara_en_transicion() or pivote.is_dragging_camera:
+		return
+	cancelar_apuntado()
+	if cenital.current:
+		(camera_mesa if partida.bola_en_mano else camera).make_current()
+	else:
+		cenital.make_current()
+
+
 func cancelar_apuntado() -> void:
+	if trayectoria != null:
+		trayectoria.hide()
 	_direccion_apuntada = Vector3.ZERO
 	is_hitting_mode = false
 	_golpe_armado = false
@@ -146,11 +219,21 @@ func cancelar_apuntado() -> void:
 func _unhandled_input(event):
 	if not partida.permite_input_humano() or camara_en_transicion():
 		return
+	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_V:
+		alternar_cenital()
+		return
 	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
 		if event.pressed:
 			cancelar_apuntado()
 			if partida.bola_en_mano:
 				partida.solicitar_colocacion(event.position)
+			elif cenital.current:
+				var punto = partida.punto_desde_pantalla(event.position)
+				if punto != null:
+					var delta: Vector3 = punto - ball.global_position
+					if Vector2(delta.x, delta.z).length() > ball_radius:
+						pivote.rotation.y = atan2(-delta.x, -delta.z)
+						alternar_cenital()
 			else:
 				shoot_raycast(event.position)
 		else:
@@ -245,35 +328,29 @@ func _input(event):
 		# Si chocamos con la bola, terminamos el modo de golpe
 		if collision and collision.get_collider() == ball:
 			is_hitting_mode = false
+			trayectoria.hide()
 			_golpe_armado = false
 			marker.visible = false
-			taco.visible = false # Ocultamos el palo
-			
-			# ============================================			# ============================================
-			# GOLPE CON CONTACTO E INCLINACION
-			# ============================================
-			
-			# 1. DIRECCIÓN DEL GOLPE
+			taco.hide()
 			var hit_direction: Vector3 = -taco.global_transform.basis.z.normalized()
 			
 			var raw_force := ajustar_fuerza_tiro(_potencia_del_recorrido())
+			if partida.red != null:
+				partida.red.golpear(hit_direction, raw_force, impact_point_global - ball.global_position)
+				cancelar_apuntado()
+				return
 			var hit_force := aplicar_golpe(hit_direction, raw_force, impact_point_global)
 			var peso_golpe = clampf(hit_force / _limite_potencia_actual(), 0.0, 1.0)
 			
-			# Rango muy cerrado: de -8.0 dB (suave) a 0.0 dB (fuerte). Siempre se escuchará.
 			sonido_taco.volume_db = lerp(-14.0, 0.0, peso_golpe)
 			sonido_taco.play()
 			tiro_iniciado.emit()
-
-
-						# 2. CAMBIO DE CMARA A LA MESA
 			is_waiting_for_ball = true
 			time_since_hit = 0.0
-			if camera_mesa:
-				cambiar_camara(camera_mesa)
-				is_waiting_for_ball = true 
-				taco.global_position = Vector3(0,-1,0)
-				time_since_hit = 0.0 #
+			taco.global_position = Vector3(0, -1, 0)
+			mostrar_tiro()
+
+
 func _potencia_del_recorrido() -> float:
 	return _potencia_para_recorrido(_recorrido_golpe)
 
@@ -312,6 +389,8 @@ func _actualizar_indicador_potencia() -> void:
 	var verde := Color(0.1, 1.0, 0.15)
 	var amarillo := Color(1.0, 0.9, 0.0)
 	var rojo := Color(1.0, 0.08, 0.02)
+	if partida.guia_permitida():
+		trayectoria.prever(datos)
 	_material_potencia.albedo_color = verde.lerp(amarillo, peso * 2.0) if peso <= 0.5 else amarillo.lerp(rojo, (peso - 0.5) * 2.0)
 
 
@@ -333,7 +412,7 @@ func _process(delta):
 			return
 		# El rack puede despertarse por contactos mínimos entre bolas vecinas.
 		# Tras reposo estable, eliminar ese residuo antes de resolver el turno.
-		for bola in [ball] + get_tree().get_nodes_in_group("bolas_color"):
+		for bola in [ball] + preload("res://scripts/mesa_grupos.gd").obtener(self):
 			if not bola.is_queued_for_deletion() and not bola.freeze:
 				bola.linear_velocity = Vector3.ZERO
 				bola.angular_velocity = Vector3.ZERO
@@ -359,11 +438,11 @@ func todas_las_bolas_detenidas() -> bool:
 		return false
 		
 	# 2. Obtenemos todas las bolas de color que sigan vivas en la escena
-	var bolas_restantes = get_tree().get_nodes_in_group("bolas_color")
+	var bolas_restantes = partida._bolas_tiro
 	
 	# 3. Revisamos la velocidad de cada una de ellas
 	for bola_color in bolas_restantes:
-		if bola_color.is_queued_for_deletion() or bola_color.sleeping or bola_color.freeze:
+		if not is_instance_valid(bola_color) or bola_color == ball or bola_color.is_queued_for_deletion() or bola_color.sleeping or bola_color.freeze:
 			continue
 		if not ReposoBola.puede_detenerse(bola_color):
 			return false # Encontramos al menos una moviéndose, cancelamos la comprobación
@@ -381,7 +460,7 @@ func aplicar_golpe(direccion: Vector3, potencia: float, punto: Vector3) -> float
 	var datos := datos_golpe(direccion, potencia, punto)
 	_punta_saque = null
 	if partida.reglas.saque and (datos.impulso as Vector3).length() >= 28.0:
-		for bola: RigidBody3D in get_tree().get_nodes_in_group("bolas_color"):
+		for bola: RigidBody3D in preload("res://scripts/mesa_grupos.gd").obtener(self):
 			if _punta_saque == null or bola.global_position.x > _punta_saque.global_position.x:
 				_punta_saque = bola
 	ball.freeze = false
@@ -397,6 +476,6 @@ func _contacto_saque(cuerpo: Node) -> void:
 	_punta_saque = null
 	if not es_punta:
 		return
-	var bolas := get_tree().get_nodes_in_group("bolas_color")
+	var bolas := preload("res://scripts/mesa_grupos.gd").obtener(self)
 	if bolas.size() == 15:
 		preload("res://scripts/armado_triangulo.gd").repartir_impacto.call_deferred(bolas)

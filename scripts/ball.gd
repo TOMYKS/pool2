@@ -1,6 +1,5 @@
 extends RigidBody3D
 
-@export var magnus_multiplier: float = 0.3
 var _tiempo_comba := 0.0
 var _reposo := preload("res://scripts/reposo_bola.gd").new()
 
@@ -24,5 +23,4 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 	preload("res://scripts/fisica_bola.gd").integrar(state, velocidad_vertical_maxima, desaceleracion_rodadura, roce_velocidad, preload("res://scripts/fisica_bola.gd").radio_de(self), factor_comba)
 
 func _physics_process(delta):
-	preload("res://scripts/fisica_bola.gd").anticipar_contactos(self, delta)
 	_reposo.actualizar(self, delta)

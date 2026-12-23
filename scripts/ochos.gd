@@ -38,7 +38,7 @@ func activar_ochos() -> bool:
 		return false
 	powerup_ochos_activo = true
 	_generacion += 1
-	for bola in get_tree().get_nodes_in_group("bolas_color"):
+	for bola in preload("res://scripts/mesa_grupos.gd").obtener(self):
 		if bola.is_queued_for_deletion():
 			continue
 		var visual: MeshInstance3D

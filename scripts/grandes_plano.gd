@@ -1,7 +1,7 @@
 extends "res://scripts/grandes.gd"
 
 # Altura del paño de Sala; el radio nuevo determina el centro de la bola.
-const ALTURA_PANO := 4.1761234
+const ALTURA_PANO := preload("res://scripts/fisica_bola.gd").ALTURA_PANO
 const TOLERANCIA_ALTURA := 0.003
 const VELOCIDAD_REPOSO := 0.08
 const GIRO_REPOSO := 0.3

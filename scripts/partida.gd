@@ -3,7 +3,17 @@ extends Node
 signal bola_retirada(bola: RigidBody3D, tronera: bool, jugador: int)
 
 const Reglas = preload("res://scripts/reglas_pool.gd")
-const ALTURA_PANO := 4.1761234
+const Fisica = preload("res://scripts/fisica_bola.gd")
+const ALTURA_PANO := Fisica.ALTURA_PANO
+const MODOS := ["Clásico", "Caos", "Contrarreloj", "Desafíos"]
+const Retos = preload("res://scripts/desafios.gd")
+var modo := 0
+var segundos := 180
+var tiempo := [180.0, 180.0]
+var reto
+var red
+var competitivo := false
+var asiento := 0
 var reglas = Reglas.new()
 var bola_en_mano := false
 var terminada := false
@@ -19,16 +29,16 @@ var _retiradas: Dictionary = {}
 var _salidas: Dictionary = {}
 var _mensaje := "Jugador 1 realiza el saque. Mesa abierta."
 var _clic_pendiente = null
+var ultima_falta := ""
+var _bolas_tiro: Array[Node] = []
 @onready var sala = get_parent()
-@onready var texto: Label = $HUD/Panel/Margen/Contenido/Estado
-@onready var detalle: Label = $HUD/Panel/Margen/Contenido/Detalle
 @onready var guia: MeshInstance3D = $Guia
 @onready var sonido_win = $SonidoWin
 @onready var sonido_falta = $SonidoFalta
 
 func _ready() -> void:
 	# Texturas con margen de color: mipmaps suaves sin uniones negras.
-	for cuerpo in get_tree().get_nodes_in_group("bolas_color") + [sala.ball]:
+	for cuerpo in preload("res://scripts/mesa_grupos.gd").obtener(self) + [sala.ball]:
 		for visual in cuerpo.get_children():
 			if visual is MeshInstance3D and visual.mesh != null:
 				for superficie in range(visual.mesh.get_surface_count()):
@@ -44,7 +54,7 @@ func _ready() -> void:
 	sala.ball.max_contacts_reported = 16
 	sala.ball.set_meta("puede_recoger", false)
 	sala.ball.body_entered.connect(_contacto.bind(sala.ball))
-	for bola in get_tree().get_nodes_in_group("bolas_color"):
+	for bola in preload("res://scripts/mesa_grupos.gd").obtener(self):
 		var numero := int(str(bola.name).trim_prefix("Ball"))
 		for hijo in bola.get_children():
 			if hijo is MeshInstance3D and hijo.mesh != null:
@@ -56,6 +66,11 @@ func _ready() -> void:
 		bola.contact_monitor = true
 		bola.max_contacts_reported = 16
 		bola.body_entered.connect(_contacto.bind(bola))
+	if sala.arbitro:
+		$HUD.hide()
+		$CPU.set_physics_process(false)
+		_control_camara(false)
+		return
 	_actualizar_hud()
 	configuracion = preload("res://scripts/configurar_partida.gd").new()
 	$HUD.add_child(configuracion)
@@ -67,8 +82,13 @@ func comenzar_partida(usar_cpu: bool) -> void:
 	if not configurando:
 		return
 	jugador_2_cpu = usar_cpu
+	cpu.set_physics_process(usar_cpu)
 	configurando = false
-	configuracion.hide()
+	tiempo = [float(segundos), float(segundos)]
+	if modo == 3:
+		reto.preparar(self)
+	if not sala.arbitro:
+		configuracion.hide()
 	_control_camara(true)
 	_actualizar_hud()
 
@@ -78,7 +98,38 @@ func es_turno_cpu() -> bool:
 
 
 func permite_input_humano() -> bool:
+	if sala.arbitro or (red != null and (reglas.turno != asiento or red.pendiente or reglas.en_tiro)):
+		return false
 	return not configurando and not terminada and not reiniciando and not es_turno_cpu()
+
+
+func guia_permitida() -> bool:
+	return not competitivo and configuracion != null and configuracion.guia_activa
+
+
+func _process(delta: float) -> void:
+	if modo != 2 or configurando or terminada or reglas.en_tiro or red != null:
+		return
+	var i: int = reglas.turno - 1
+	var anterior := ceili(tiempo[i])
+	tiempo[i] = maxf(0.0, tiempo[i] - delta)
+	if tiempo[i] == 0.0:
+		terminar(3 - reglas.turno, "Se agotó el tiempo de %s." % nombre_jugador(reglas.turno))
+	elif not sala.arbitro and anterior != ceili(tiempo[i]):
+		$HUD/Panel.actualizar_reloj()
+
+
+func terminar(ganador: int, motivo: String) -> void:
+	terminada = true
+	reglas.ganador = ganador
+	_mensaje = motivo
+	if sala.arbitro:
+		return
+	sala.cancelar_apuntado()
+	guia.hide()
+	_control_camara(false)
+	_actualizar_hud()
+	configuracion.mostrar_resultado.call_deferred()
 
 
 func puede_apuntar() -> bool:
@@ -90,7 +141,11 @@ func _iniciar_tiro() -> void:
 		return
 	if not es_turno_cpu():
 		tutorial_completado[reglas.turno - 1] = true
+	_bolas_tiro = preload("res://scripts/mesa_grupos.gd").obtener(self)
+	_bolas_tiro.append(sala.ball)
 	reglas.iniciar_tiro()
+	if reto != null:
+		reto.rebote_tres = false
 	# Un contacto que ya existía al empezar no emite otro body_entered.
 	for cuerpo in sala.ball.get_colliding_bodies():
 		if cuerpo.is_in_group("bolas_color"):
@@ -101,24 +156,27 @@ func _iniciar_tiro() -> void:
 	_retiradas.clear()
 	_salidas.clear()
 	sala.ball.set_meta("puede_recoger", true)
-	_mensaje = "Tiro en curso…"
 	_actualizar_hud()
 
 
 func _contacto(otro: Node, bola: RigidBody3D) -> void:
-	if not reglas.en_tiro:
+	if red != null or not reglas.en_tiro:
 		return
-	if bola == sala.ball and otro.is_in_group("bolas_color"):
-		reglas.contacto(int(otro.get_meta("numero", 0)), bool(otro.get_meta("ocho_mortal", false)))
-	# También observamos el contacto desde la otra bola, por orden de señales.
-	elif otro == sala.ball and bola.is_in_group("bolas_color"):
-		reglas.contacto(int(bola.get_meta("numero", 0)), bool(bola.get_meta("ocho_mortal", false)))
+	# Jolt puede avisar primero desde cualquiera de las dos bolas.
+	if reglas.primer_contacto == -1 and (bola == sala.ball or otro == sala.ball):
+		var color := otro if bola == sala.ball else bola
+		if color.is_in_group("bolas_color"):
+			reglas.contacto(int(color.get_meta("numero", 0)), bool(color.get_meta("ocho_mortal", false)))
 	if otro == sala.get_node("Mesa/Bordes") or otro == sala.get_node("Mesa/Pockets") or otro.name == "Barrera" or otro.is_in_group("bandas_powerup"):
-		reglas.banda(int(bola.get_meta("numero", 0)))
+		var numero := int(bola.get_meta("numero", 0))
+		reglas.banda(numero)
+		# El labio de la tronera no cuenta como banda en el desafío.
+		if reto != null and numero == 3 and reglas.primer_contacto != -1 and otro == sala.get_node("Mesa/Bordes"):
+			reto.rebote_tres = true
 
 
-func _physics_process(_delta: float) -> void:
-	if bola_en_mano and not es_turno_cpu():
+func _physics_process(delta: float) -> void:
+	if bola_en_mano and permite_input_humano():
 		_actualizar_guia()
 		if _clic_pendiente != null:
 			var clic: Vector2 = _clic_pendiente
@@ -126,19 +184,14 @@ func _physics_process(_delta: float) -> void:
 			var punto = punto_desde_pantalla(clic)
 			if punto != null:
 				colocar_blanca(punto)
-			else:
-				_mensaje = "Elegí un lugar libre sobre el paño."
-				_actualizar_hud()
-	if not reglas.en_tiro:
+	if red != null or not reglas.en_tiro:
 		return
-	var bolas := get_tree().get_nodes_in_group("bolas_color")
-	bolas.append(sala.ball)
-	for bola in bolas:
-		if bola.is_queued_for_deletion() or _retiradas.has(bola.get_instance_id()):
+	for bola in _bolas_tiro:
+		if not is_instance_valid(bola) or bola.is_queued_for_deletion() or _retiradas.has(bola.get_instance_id()):
 			continue
+		Fisica.anticipar_contactos(bola, delta, _bolas_tiro)
 		var p: Vector3 = sala.to_local(bola.global_position)
-		var radio := _radio(bola)
-		if (absf(p.x) > 4.92 or absf(p.z) > 2.44) and p.y - radio > 4.43:
+		if p.y > 4.43 and (absf(p.x) > 4.92 or absf(p.z) > 2.44) and p.y - _radio(bola) > 4.43:
 			_salidas[bola.get_instance_id()] = true
 		if absf(p.x) > 6.1 or absf(p.z) > 3.8 or p.y < 3.55:
 			registrar_caida(bola)
@@ -161,7 +214,7 @@ func _es_tronera(posicion: Vector3) -> bool:
 
 
 func registrar_caida(body: Node3D) -> void:
-	if not reglas.en_tiro or not (body is RigidBody3D):
+	if red != null or not reglas.en_tiro or not (body is RigidBody3D):
 		return
 	if not body.is_in_group("bolas_color") and body != sala.ball:
 		return
@@ -193,15 +246,23 @@ func _ocultar_blanca() -> void:
 
 func finalizar_tiro() -> void:
 	sala.ball.set_meta("puede_recoger", false)
-	var resultado: Dictionary = reglas.finalizar_tiro()
+	if reto != null:
+		reto.resolver(self)
+		return
 	var jugador_que_tiro = reglas.turno
+	var resultado: Dictionary = reglas.finalizar_tiro()
 	if resultado.is_empty():
 		return
 	_mensaje = resultado["mensaje"]
+	for i in [1, 2]:
+		_mensaje = _mensaje.replace("El jugador %d" % i, nombre_jugador(i))
 	if resultado.get("reiniciar", false):
 		reiniciando = true
 		_actualizar_hud()
 		reiniciar_partida.call_deferred()
+		return
+	if resultado.has("ganador") and sala.arbitro:
+		terminada = true
 		return
 	if resultado.has("ganador"):
 		terminada = true
@@ -220,6 +281,7 @@ func finalizar_tiro() -> void:
 		configuracion.mostrar_resultado.call_deferred()
 	elif resultado.get("bola_en_mano", false):
 		bola_en_mano = true
+		ultima_falta = "%s · %s" % [nombre_jugador(jugador_que_tiro), _mensaje]
 		_ocultar_blanca()
 		sala.cambiar_camara(sala.camera_mesa)
 		_control_camara(false)
@@ -231,7 +293,9 @@ func finalizar_tiro() -> void:
 
 
 func _camara_del_turno() -> void:
-	if es_turno_cpu():
+	if sala.arbitro:
+		return
+	if es_turno_cpu() or (red != null and reglas.turno != asiento):
 		sala.cambiar_camara(sala.camera_mesa)
 	else:
 		sala.cambiar_camara(sala.camera)
@@ -253,7 +317,7 @@ func solicitar_colocacion(pantalla: Vector2) -> void:
 
 
 func punto_desde_pantalla(pantalla: Vector2) -> Variant:
-	var camara: Camera3D = sala.camera_mesa
+	var camara: Camera3D = sala.cenital if sala.cenital.current else sala.camera_mesa
 	var plano := Plane(Vector3.UP, sala.to_global(Vector3(0, ALTURA_PANO + sala.ball_radius + 0.01, 0)).y)
 	return plano.intersects_ray(camara.project_ray_origin(pantalla), camara.project_ray_normal(pantalla))
 
@@ -284,9 +348,10 @@ func posicion_valida(punto: Vector3) -> bool:
 
 func colocar_blanca(punto: Vector3) -> bool:
 	if not bola_en_mano or not posicion_valida(punto):
-		_mensaje = "Ese lugar está ocupado o fuera del paño. Elegí otro."
-		_actualizar_hud()
 		return false
+	if red != null:
+		red.colocar(punto)
+		return true
 	sala.ball.global_position = punto
 	sala.ball.linear_velocity = Vector3.ZERO
 	sala.ball.angular_velocity = Vector3.ZERO
@@ -299,7 +364,6 @@ func colocar_blanca(punto: Vector3) -> bool:
 	bola_en_mano = false
 	guia.hide()
 	_camara_del_turno()
-	_mensaje = "Blanca colocada. Podés apuntar y tirar."
 	_actualizar_hud()
 	return true
 
@@ -314,26 +378,8 @@ func _actualizar_guia() -> void:
 
 
 func _actualizar_hud() -> void:
-	var lineas: Array[String] = []
-	lineas.append("Ganó el jugador %d" % reglas.ganador if terminada else "Turno: jugador %d%s" % [reglas.turno, " · SAQUE" if reglas.saque else ""])
-	for jugador in [1, 2]:
-		var grupo: int = reglas.grupos[jugador - 1]
-		var nombre := "Sin asignar" if grupo == Reglas.Grupo.SIN_ASIGNAR else ("Lisas (1–7)" if grupo == Reglas.Grupo.LISAS else "Rayadas (9–15)")
-		var objetivo := ""
-		if grupo != Reglas.Grupo.SIN_ASIGNAR:
-			var pendientes: Array[int] = reglas.pendientes(jugador)
-			objetivo = " · Va por la 8" if pendientes.is_empty() else " · Quedan %d" % pendientes.size()
-		lineas.append("J%d · %s%s" % [jugador, nombre, objetivo])
-	texto.text = "\n".join(lineas)
-	if jugador_2_cpu:
-		texto.text = texto.text.replace("jugador 2", "CPU").replace("J2 ·", "CPU ·")
-	detalle.text = _mensaje + ("\nBOLA EN MANO: clic en un lugar libre para colocar la blanca." if bola_en_mano else "")
-	if configurando:
-		detalle.text = "Elegí el jugador 2 para comenzar."
-	elif es_turno_cpu() and not terminada:
-		detalle.text = "CPU jugando…" if reglas.en_tiro else "CPU pensando…"
-	# Refrescar las dos filas al asignar grupos o registrar cualquier caída.
-	get_node("HUD/Panel").actualizar()
+	if not sala.arbitro:
+		get_node("HUD/Panel").actualizar()
 
 
 func nueva_partida() -> void:
@@ -346,4 +392,4 @@ func reiniciar_partida() -> void:
 	get_tree().reload_current_scene()
 
 func nombre_jugador(jugador: int) -> String:
-	return "CPU" if jugador == 2 and jugador_2_cpu else nombres[jugador - 1]
+	return cpu.RIVALES[cpu.perfil].nombre if jugador == 2 and jugador_2_cpu else nombres[jugador - 1]

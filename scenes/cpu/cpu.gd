@@ -1,9 +1,16 @@
 extends Node
 
-# Cavernícola: bola válida más cercana + tronera cercana + golpe con error.
-# No busca rebotes ni simula trayectorias; los obstáculos pueden hacerla fallar.
-# Ajustar acá. Ejemplos (probabilidad, grados, fuerza):
-# Fácil: 0.85, 18.0, 0.55 / Normal: 0.45, 8.0, 0.25 / Difícil: 0.15, 2.0, 0.10.
+const Recorrido = preload("res://scripts/recorrido.gd")
+enum Estilo { CLASICO, PODER, PRUDENTE, AUDAZ, PRO, NOVATO }
+const RIVALES := [
+	{"nombre": "Nico", "estilo": "Clásico", "detalle": "El de siempre. Va por la bola más cercana y juega por intuición."},
+	{"nombre": "Lola", "estilo": "Cazapoderes", "detalle": "Si aparece el signo de pregunta, va por él aunque le cueste el turno."},
+	{"nombre": "Inés", "estilo": "Cautelosa", "detalle": "Prefiere tiros cortos y suaves. Si el ángulo es malo, juega a defender."},
+	{"nombre": "Bruno", "estilo": "Temerario", "detalle": "Elige cortes difíciles y tiros largos. Le sobra potencia."},
+	{"nombre": "Valentina", "estilo": "Profesional", "detalle": "Estudia las seis troneras, evita obstáculos y mide cada golpe."},
+	{"nombre": "Santi", "estilo": "Principiante", "detalle": "Todavía está aprendiendo. Le cuesta apuntar y suele pasarse de fuerza."},
+]
+var perfil := Estilo.CLASICO
 var probabilidad_error := 0.40
 var error_angulo_grados := 5.0
 var error_fuerza := 0.10
@@ -45,55 +52,59 @@ func _physics_process(delta: float) -> void:
 	var objetivo := elegir_objetivo()
 	if objetivo == null:
 		return
-	var tiro := calcular_tiro(objetivo)
+	var tiro := planificar(objetivo)
 	disparar(tiro.direccion, tiro.fuerza)
 
 
-func elegir_objetivo() -> RigidBody3D:
-	var reglas = partida.reglas
-	var abiertas: bool = reglas.grupos[1] == 0
-	var pendientes: Array[int] = reglas.pendientes(2)
-	var elegida: RigidBody3D
-	var distancia := INF
+func _objetivos() -> Array[RigidBody3D]:
+	var r = partida.reglas
+	var pendientes: Array[int] = r.pendientes(2)
+	var lista: Array[RigidBody3D] = []
+	var fantasmas: Array[RigidBody3D] = []
 	for bola in get_tree().get_nodes_in_group("bolas_color"):
 		if bola.is_queued_for_deletion():
 			continue
-		var numero := int(bola.get_meta("numero", 0))
-		var mortal := bool(bola.get_meta("ocho_mortal", false))
-		var valida := false
-		if abiertas:
-			valida = numero != 8 and not mortal
-		elif pendientes.is_empty():
-			valida = numero == 8 or mortal
-		else:
-			valida = pendientes.has(numero) and not mortal
-		if not valida:
+		var n := int(bola.get_meta("numero", 0))
+		var negra := n == 8 or bool(bola.get_meta("ocho_mortal", false))
+		if r.grupos[1] == 0:
+			if negra:
+				continue
+		elif not (negra if pendientes.is_empty() else pendientes.has(n) and not negra):
 			continue
-		var d: float = sala.ball.global_position.distance_squared_to(bola.global_position)
+		if bola.get_meta("bola_fantasma", false):
+			fantasmas.append(bola)
+		else:
+			lista.append(bola)
+	# Si todas son falsas el turno igual debe avanzar para que venza el efecto.
+	return fantasmas if lista.is_empty() else lista
+
+
+func elegir_objetivo() -> RigidBody3D:
+	var mejor: RigidBody3D
+	var distancia := INF
+	for bola in _objetivos():
+		var d := bola.global_position.distance_squared_to(sala.ball.global_position)
 		if d < distancia:
 			distancia = d
-			elegida = bola
-	return elegida
+			mejor = bola
+	return mejor
 
 
 func _tronera_cercana(posicion: Vector3) -> Vector3:
 	var tronera := Vector3.ZERO
 	var distancia := INF
-	for x in [-4.65, 0.0, 4.65]:
-		for z in [-2.65, 2.65]:
-			var punto: Vector3 = sala.to_global(Vector3(x, 0, z))
-			punto.y = posicion.y
-			var d := posicion.distance_squared_to(punto)
-			if d < distancia:
-				distancia = d
-				tronera = punto
+	for punto: Vector3 in sala.get_node("Powerups").troneras_libres():
+		punto.y = posicion.y
+		var d := posicion.distance_squared_to(punto)
+		if d < distancia:
+			distancia = d
+			tronera = punto
 	return tronera
 
 
 func calcular_tiro(objetivo: RigidBody3D) -> Dictionary:
 	var posicion := objetivo.global_position
 	var tronera := _tronera_cercana(posicion)
-	# Golpear detrás de la bola para empujarla hacia la tronera elegida.
 	var contacto: Vector3 = posicion - posicion.direction_to(tronera) * (partida._radio(objetivo) + sala.ball_radius)
 	var direccion: Vector3 = contacto - sala.ball.global_position
 	direccion.y = 0
@@ -103,10 +114,85 @@ func calcular_tiro(objetivo: RigidBody3D) -> Dictionary:
 	return aplicar_error(direccion.normalized(), potencia)
 
 
+func planificar(cercana: RigidBody3D) -> Dictionary:
+	if perfil in [Estilo.CLASICO, Estilo.NOVATO]:
+		return calcular_tiro(cercana)
+	var poderes = sala.get_node("Powerups")
+	var desde: Vector3 = sala.ball.global_position
+	var destinos: Array[Vector3] = poderes.troneras_libres()
+	var busca: bool = perfil == Estilo.PODER and is_instance_valid(poderes.activador)
+	if busca:
+		destinos.push_front(poderes.activador.global_position)
+	var espacio: PhysicsDirectSpaceState3D = sala.get_world_3d().direct_space_state
+	var mejor := -INF
+	var direccion := Vector3.ZERO
+	var fuerza := 0.0
+	for bola in _objetivos():
+		var pos := bola.global_position
+		pos.y = desde.y
+		var radio: float = partida._radio(bola)
+		var blanca := Recorrido.consulta(sala, sala.ball_radius, bola)
+		var color := Recorrido.consulta(sala, radio, bola)
+		var frontal := desde.direction_to(pos)
+		var directo: Vector3 = pos - frontal * (radio + sala.ball_radius)
+		if mejor < 0 and Recorrido.fraccion(espacio, blanca, desde, directo) >= 0.999:
+			var defensa := -1.0 - desde.distance_to(pos)
+			if defensa > mejor:
+				mejor = defensa
+				direccion = frontal
+				fuerza = 2.0 + 0.55 * desde.distance_to(pos)
+		for j in destinos.size():
+			var destino := destinos[j]
+			destino.y = desde.y
+			var salida := pos.direction_to(destino)
+			var contacto: Vector3 = pos - salida * (radio + sala.ball_radius)
+			var entrada := desde.direction_to(contacto)
+			var corte := entrada.dot(salida)
+			if corte < (0.78 if perfil == Estilo.PRUDENTE else 0.20):
+				continue
+			var d1 := desde.distance_to(contacto)
+			var d2 := pos.distance_to(destino)
+			var premio := 100.0 if busca and j == 0 else 0.0
+			var valor := 30.0 + premio + corte * 9.0 - d1 - d2 * 1.4
+			if perfil == Estilo.AUDAZ:
+				valor = 30.0 + d2 + d1 * 0.5 + (1.0 - corte) * 8.0
+			if valor <= mejor:
+				continue
+			if Recorrido.fraccion(espacio, blanca, desde, contacto) < 0.999:
+				continue
+			# No contar el labio interior que queda después de la boca.
+			if Recorrido.fraccion(espacio, color, pos, destino - salida * minf(0.16, d2)) < 0.999:
+				continue
+			mejor = valor
+			direccion = entrada
+			var transferencia: float = (sala.ball.mass + bola.mass) / (2.0 * sala.ball.mass)
+			fuerza = (2.3 + d1 * 0.46 + d2 * 0.68) * transferencia / maxf(0.38, corte)
+			if perfil == Estilo.PRUDENTE:
+				fuerza *= 0.82
+			elif perfil == Estilo.AUDAZ:
+				fuerza *= 1.55
+	if busca and mejor < 100.0:
+		var punto := destinos[0]
+		punto.y = desde.y
+		var q := Recorrido.consulta(sala, sala.ball_radius)
+		if Recorrido.fraccion(espacio, q, desde, punto) >= 0.999:
+			return aplicar_error(desde.direction_to(punto), 4.0 + desde.distance_to(punto))
+	if direccion.is_zero_approx():
+		return calcular_tiro(cercana)
+	return aplicar_error(direccion, fuerza)
+
+
 func aplicar_error(direccion: Vector3, potencia: float) -> Dictionary:
-	if azar.randf() < probabilidad_error:
-		direccion = direccion.rotated(Vector3.UP, deg_to_rad(azar.randf_range(-error_angulo_grados, error_angulo_grados)))
-		potencia *= 1.0 + azar.randf_range(-error_fuerza, error_fuerza)
+	var error := Vector3(probabilidad_error, error_angulo_grados, error_fuerza)
+	match perfil:
+		Estilo.NOVATO: error = Vector3(0.94, 19.0, 0.65)
+		Estilo.PRO: error = Vector3(0.08, 0.5, 0.03)
+		Estilo.PRUDENTE: error = Vector3(0.25, 2.0, 0.08)
+		Estilo.AUDAZ: error = Vector3(0.6, 6.0, 0.2)
+		Estilo.PODER: error = Vector3(0.28, 3.0, 0.1)
+	if azar.randf() < error.x:
+		direccion = direccion.rotated(Vector3.UP, deg_to_rad(azar.randf_range(-error.y, error.y)))
+		potencia *= 1.0 + azar.randf_range(-error.z, error.z)
 	return {"direccion": direccion, "fuerza": clampf(potencia, 0.5, 20.0)}
 
 

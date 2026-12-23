@@ -3,11 +3,11 @@ extends Node3D
 var sala: Node3D
 
 enum Patron { ALEATORIO, UN_LADO, MEZCLA, TODAS }
-## ALEATORIO sortea entre un lado completo, una combinación y las seis.
+## ALEATORIO sortea entre un lado completo o una combinación de hasta cinco.
 @export var patron: Patron = Patron.ALEATORIO
 @export var tecla_activacion: Key = KEY_SPACE
 
-const ALTURA_PANO := 4.1761234
+const ALTURA_PANO := preload("res://scripts/fisica_bola.gd").ALTURA_PANO
 # Orden: esquinas y centro del lado -Z; esquinas y centro del lado +Z.
 const CENTROS := [Vector2(-4.7, -2.3), Vector2(0, -2.5), Vector2(4.7, -2.3),
 	Vector2(-4.7, 2.3), Vector2(0, 2.5), Vector2(4.7, 2.3)]
@@ -90,12 +90,13 @@ func activar_troneras() -> void:
 func _sortear_troneras() -> Array[int]:
 	var modo := int(patron)
 	if modo == Patron.ALEATORIO:
-		modo = _azar.randi_range(Patron.UN_LADO, Patron.TODAS)
+		modo = _azar.randi_range(Patron.UN_LADO, Patron.MEZCLA)
 	var indices: Array[int] = []
 	if modo == Patron.UN_LADO:
 		indices.assign(LADOS[_azar.randi_range(0, LADOS.size() - 1)])
 	elif modo == Patron.TODAS:
 		indices.assign([0, 1, 2, 3, 4, 5])
+		indices.remove_at(_azar.randi_range(0, 5))
 	else:
 		var disponibles := [0, 1, 2, 3, 4, 5]
 		for i in range(_azar.randi_range(1, 5)):
@@ -114,7 +115,7 @@ func _cerrar_libres() -> void:
 
 
 func _esta_libre(tapa: StaticBody3D) -> bool:
-	for bola in get_tree().get_nodes_in_group("bolas_color") + get_tree().get_nodes_in_group("blanca"):
+	for bola in preload("res://scripts/mesa_grupos.gd").obtener(self) + preload("res://scripts/mesa_grupos.gd").obtener(self, &"blanca"):
 		if bola.is_queued_for_deletion() or not bola.visible:
 			continue
 		var radio := 0.14
@@ -136,6 +137,6 @@ func desactivar_troneras() -> void:
 		tapa.get_node("Colision").disabled = true
 		tapa.hide()
 	# Si una bola estaba apoyada contra una tapa, vuelve a simularse.
-	for bola in get_tree().get_nodes_in_group("bolas_color") + get_tree().get_nodes_in_group("blanca"):
+	for bola in preload("res://scripts/mesa_grupos.gd").obtener(self) + preload("res://scripts/mesa_grupos.gd").obtener(self, &"blanca"):
 		if not bola.is_queued_for_deletion() and not bola.freeze:
 			bola.sleeping = false

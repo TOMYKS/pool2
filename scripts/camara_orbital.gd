@@ -29,7 +29,7 @@ func _ready() -> void:
 
 func _controles_habilitados() -> bool:
 	var partida = sala.get_node_or_null("Partida")
-	return partida != null and partida.permite_input_humano() and not partida.bola_en_mano and not sala.camara_en_transicion()
+	return partida != null and partida.permite_input_humano() and not partida.reglas.en_tiro and not sala.cenital.current and not partida.bola_en_mano and not sala.camara_en_transicion()
 
 
 func _process(delta):

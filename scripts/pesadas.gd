@@ -20,7 +20,7 @@ func obtener_mesh(nodo_bola: Node) -> MeshInstance3D:
 
 func activar_bolas_pesadas():
 	powerup_pesado_activo = true
-	var bolas = get_tree().get_nodes_in_group("bolas_color")
+	var bolas = preload("res://scripts/mesa_grupos.gd").obtener(self)
 	
 	for bola in bolas:
 		bola.mass = masa_pesada
@@ -38,7 +38,7 @@ func activar_bolas_pesadas():
 
 func desactivar_bolas_pesadas():
 	powerup_pesado_activo = false
-	var bolas = get_tree().get_nodes_in_group("bolas_color")
+	var bolas = preload("res://scripts/mesa_grupos.gd").obtener(self)
 	
 	for bola in bolas:
 		bola.mass = masa_original

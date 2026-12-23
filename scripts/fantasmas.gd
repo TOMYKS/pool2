@@ -13,13 +13,13 @@ func _input(event):
 
 func activar_bolas_fantasmas():
 	powerup_fantasmas_activo = true
-	var todas_las_bolas = get_tree().get_nodes_in_group("bolas_color")
+	var todas_las_bolas = preload("res://scripts/mesa_grupos.gd").obtener(self)
 	
 	var bolas_mezcladas = todas_las_bolas.duplicate()
 	bolas_mezcladas.shuffle()
 	
 	var cantidad_a_afectar = floori(bolas_mezcladas.size() * 0.5)
-	var bolas_blancas = get_tree().get_nodes_in_group("blanca")
+	var bolas_blancas = preload("res://scripts/mesa_grupos.gd").obtener(self, &"blanca")
 	
 	for i in range(cantidad_a_afectar):
 		var bola_fantasma = bolas_mezcladas[i] as RigidBody3D
@@ -38,8 +38,8 @@ func activar_bolas_fantasmas():
 
 func desactivar_bolas_fantasmas():
 	powerup_fantasmas_activo = false
-	var todas_las_bolas = get_tree().get_nodes_in_group("bolas_color")
-	var bolas_blancas = get_tree().get_nodes_in_group("blanca")
+	var todas_las_bolas = preload("res://scripts/mesa_grupos.gd").obtener(self)
+	var bolas_blancas = preload("res://scripts/mesa_grupos.gd").obtener(self, &"blanca")
 
 	for bola_fantasma in bolas_fantasmas:
 		if is_instance_valid(bola_fantasma):

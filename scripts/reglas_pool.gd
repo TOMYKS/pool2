@@ -12,7 +12,6 @@ var saque := true
 var ganador := 0
 var en_tiro := false
 var primer_contacto := -1
-var banda_despues := false
 var bolas_en_banda: Dictionary = {}
 var embocadas: Array[int] = []
 var fuera: Array[int] = []
@@ -52,7 +51,6 @@ func iniciar_tiro() -> void:
 		return
 	en_tiro = true
 	primer_contacto = -1
-	banda_despues = false
 	bolas_en_banda.clear()
 	embocadas.clear()
 	fuera.clear()
@@ -70,7 +68,6 @@ func contacto(numero: int, ocho_mortal := false) -> void:
 
 func banda(numero: int) -> void:
 	if en_tiro and primer_contacto != -1:
-		banda_despues = true
 		if numero > 0:
 			bolas_en_banda[numero] = true
 

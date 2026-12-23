@@ -1,6 +1,7 @@
 extends RefCounted
 
 # Esfera maciza: I = 2/5 m R². Unidades del proyecto.
+const ALTURA_PANO := 4.187 # Cara superior de Mesa/Pano, con el margen visual de la esfera.
 const PERFIL = preload("res://physics/billar.tres")
 
 static func radio_de(bola: RigidBody3D) -> float:
@@ -13,7 +14,6 @@ static func preparar(bola: RigidBody3D) -> void:
 	bola.linear_damp = 0.0
 	bola.angular_damp = 0.0
 	bola.set("desaceleracion_rodadura", PERFIL.friccion_rodadura * gravedad())
-	bola.add_to_group("bolas_fisica")
 	bola.max_contacts_reported = maxi(bola.max_contacts_reported, 16)
 	bola.can_sleep = false # El reposo propio conserva draw/follow lentos.
 	bola.gravity_scale = PERFIL.unidades_por_metro
@@ -51,6 +51,15 @@ static func paso(v: Vector3, w: Vector3, radio: float, dt: float, rodadura: floa
 	w.y = move_toward(w.y, 0.0, PERFIL.friccion_giro * gravedad() / radio * dt)
 	return [v, w]
 
+static func paso_pano(v: Vector3, w: Vector3, radio: float, dt: float, rodadura: float, roce: float, factor_comba: float) -> Array[Vector3]:
+	var resultado := paso(v, w, radio, dt, rodadura, roce)
+	if factor_comba > 0.0:
+		var velocidad := clampf(resultado[1].y * PERFIL.intensidad_comba, -2.2, 2.2)
+		for i in 2:
+			resultado[i] = resultado[i].rotated(Vector3.UP, velocidad * dt * factor_comba)
+	return resultado
+
+
 static func integrar(state: PhysicsDirectBodyState3D, ascenso: float, rodadura: float, roce_velocidad: float = 0.0, radio: float = 0.14, factor_comba: float = 0.0) -> void:
 	var v := state.linear_velocity
 	if ascenso > 0.0:
@@ -58,16 +67,9 @@ static func integrar(state: PhysicsDirectBodyState3D, ascenso: float, rodadura: 
 	for i in range(state.get_contact_count()):
 		var cuerpo := state.get_contact_collider_object(i)
 		if cuerpo is StaticBody3D and cuerpo.name == "Pano" and state.get_contact_local_normal(i).y > 0.9:
-			var resultado := paso(v, state.angular_velocity, radio, state.step, rodadura, roce_velocidad)
+			var resultado := paso_pano(v, state.angular_velocity, radio, state.step, rodadura, roce_velocidad, factor_comba)
 			v = resultado[0]
-			var giro := resultado[1]
-			if factor_comba > 0.0:
-				# Girar ambos vectores en el paño conserva rapidez y deslizamiento relativo.
-				var velocidad_angular := clampf(giro.y * PERFIL.intensidad_comba, -2.2, 2.2)
-				var angulo := velocidad_angular * state.step * factor_comba
-				v = v.rotated(Vector3.UP, angulo)
-				giro = giro.rotated(Vector3.UP, angulo)
-			state.angular_velocity = giro
+			state.angular_velocity = resultado[1]
 			break
 	state.linear_velocity = v
 
@@ -110,15 +112,19 @@ static func calcular_golpe(direccion: Vector3, offset: Vector3, radio: float, po
 
 # Preparar la friccion antes de entrar en contacto: cambiarla dentro de
 # _integrate_forces llega tarde para el primer impulso del solver.
-static func anticipar_contactos(bola: RigidBody3D, dt: float) -> void:
+static func anticipar_contactos(bola: RigidBody3D, dt: float, candidatas: Array[Node]) -> void:
 	var material := bola.get_meta("material_billar", null) as PhysicsMaterial
 	if material == null or bola.physics_material_override != material or bola.freeze:
 		return
 	var mu: float = PERFIL.friccion_bolas_lenta
 	var primero := INF
 	var radio := radio_de(bola)
-	var candidatas := [] if bola.has_meta("bola_fantasma") else bola.get_tree().get_nodes_in_group("bolas_fisica")
+	if bola.has_meta("bola_fantasma"):
+		material.friction = mu
+		return
 	for nodo in candidatas:
+		if not is_instance_valid(nodo):
+			continue
 		var otra := nodo as RigidBody3D
 		if otra == null or otra == bola or otra.freeze or otra.is_queued_for_deletion() or otra.has_meta("bola_fantasma"):
 			continue
@@ -127,11 +133,23 @@ static func anticipar_contactos(bola: RigidBody3D, dt: float) -> void:
 		var velocidad2 := dv.length_squared()
 		if velocidad2 < 0.00000001:
 			continue
-		var suma_radios := radio + radio_de(otra) + 0.002
-		var c := dp.length_squared() - suma_radios * suma_radios
 		var b := dp.dot(dv)
 		if b >= 0.0:
 			continue
+		# Descartar pares que no se alcanzan en los dos próximos pasos.
+		# Hasta 3x el radio normal con Bolas grandes. Evitar buscar el
+		# CollisionShape3D del resto de la mesa por cada par distante.
+		var distancia2 := dp.length_squared()
+		var avance := sqrt(velocidad2) * dt * 2.0
+		var maximo := radio + 0.5 + avance
+		if distancia2 > maximo * maximo:
+			continue
+		var radio_otra := radio_de(otra)
+		var suma_radios := radio + radio_otra + 0.002
+		var alcance := suma_radios + avance
+		if distancia2 > alcance * alcance:
+			continue
+		var c := distancia2 - suma_radios * suma_radios
 		var discriminante := b*b - velocidad2*c
 		if discriminante < 0.0:
 			continue
@@ -140,7 +158,7 @@ static func anticipar_contactos(bola: RigidBody3D, dt: float) -> void:
 			continue
 		primero = t
 		var normal := (dp + dv * t).normalized()
-		var relativa := bola.linear_velocity - otra.linear_velocity + bola.angular_velocity.cross(normal * radio) + otra.angular_velocity.cross(normal * radio_de(otra))
+		var relativa := bola.linear_velocity - otra.linear_velocity + bola.angular_velocity.cross(normal * radio) + otra.angular_velocity.cross(normal * radio_otra)
 		var tangente := relativa - normal * relativa.dot(normal)
 		mu = PERFIL.friccion_contacto(tangente.length() / PERFIL.unidades_por_metro)
 	material.friction = mu

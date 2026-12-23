@@ -16,6 +16,7 @@ const PODERES := {
 	TipoPoder.OCHOS: {"activar": "activar_ochos", "desactivar": "desactivar_ochos", "nombre": "Ochos malditos", "escena": "ochos"},
 }
 
+var permitidos: Array = PODERES.keys()
 var habilitado := false
 var poder_actual: int = -1
 var tiros_restantes := 0
@@ -29,11 +30,9 @@ var _ultimo_tiro_preparado := -1
 var _posiciones_anteriores: Dictionary = {}
 var _listo := false
 @onready var _sala = get_parent()
-@onready var _estado: Label = $HUD/Estado
 @onready var sonido_poder = $Powerup
 
 func _ready() -> void:
-	$HUD.hide()
 	_azar.randomize()
 	_preparar.call_deferred()
 
@@ -73,21 +72,18 @@ func alternar_sistema() -> void:
 
 
 func _physics_process(_delta: float) -> void:
-	if not _listo or not habilitado or not is_instance_valid(activador):
-		_posiciones_anteriores.clear()
+	if not _listo or not habilitado or not _sala.partida.reglas.en_tiro or not is_instance_valid(activador):
 		return
-	var bolas := get_tree().get_nodes_in_group("bolas_color")
-	bolas.append(_sala.ball)
-	var posiciones: Dictionary = {}
-	for bola: RigidBody3D in bolas:
-		var id := bola.get_instance_id()
-		var posicion := bola.global_position
+	for bola in _sala.partida._bolas_tiro:
+		if not is_instance_valid(bola) or bola.is_queued_for_deletion():
+			continue
+		var id: int = bola.get_instance_id()
+		var posicion: Vector3 = bola.global_position
 		var anterior: Vector3 = _posiciones_anteriores.get(id, posicion)
-		posiciones[id] = posicion
+		_posiciones_anteriores[id] = posicion
 		# Un salto de posición grande corresponde a una reposición.
 		if posicion != anterior and posicion.distance_to(anterior) <= 1.0:
 			activador.comprobar_recorrido(bola, anterior, posicion)
-	_posiciones_anteriores = posiciones
 
 
 func _al_iniciar_tiro() -> void:
@@ -124,15 +120,15 @@ func preparar_fin_tiro() -> bool:
 
 
 func _intentar_aparicion(forzar := false) -> void:
-	if not habilitado or poder_actual != -1 or is_instance_valid(activador):
+	if not habilitado or permitidos.is_empty() or poder_actual != -1 or is_instance_valid(activador):
 		return
 	var partida = _sala.get_node_or_null("Partida")
 	if partida != null and (partida.terminada or partida.reiniciando):
 		return
 	# Ni siquiera una aparición forzada puede saltarse los tiros iniciales.
-	if not _espera_inicial().is_empty():
+	if partida != null and not partida.reglas.poderes_desbloqueados():
 		return
-	if get_tree().get_nodes_in_group("bolas_color").is_empty():
+	if preload("res://scripts/mesa_grupos.gd").obtener(self).is_empty():
 		return
 	if not forzar and (probabilidad_aparicion <= 0.0 or _azar.randf() >= probabilidad_aparicion):
 		return
@@ -167,19 +163,22 @@ func _recoger() -> void:
 	if not habilitado or poder_actual != -1 or not is_instance_valid(activador):
 		return
 	_quitar_activador()
-	# El sonido corresponde a recogerlo, no a retirarlo al cerrar la partida.
-	sonido_poder.play()
 	_guardar_originales()
 	# El sorteo ocurre AHORA, nunca al crear el activador.
-	var opciones: Array = PODERES.keys()
+	var opciones := permitidos.duplicate()
 	if _ultimo_poder != -1 and opciones.size() > 1:
 		opciones.erase(_ultimo_poder)
-	while not opciones.is_empty():
+	var repetir := opciones.size() < permitidos.size()
+	while not opciones.is_empty() or repetir:
+		if opciones.is_empty():
+			opciones.append(_ultimo_poder)
+			repetir = false
 		var indice := _azar.randi_range(0, opciones.size() - 1)
 		var clave: TipoPoder = opciones.pop_at(indice)
 		var resultado = _controladores[clave].call(PODERES[clave]["activar"])
 		if (clave == TipoPoder.PARED or clave == TipoPoder.OCHOS) and resultado != true:
 			continue
+		sonido_poder.play()
 		poder_actual = clave
 		_ultimo_poder = clave
 		# Sorteo del 1 al 6 para definir la duración
@@ -192,6 +191,8 @@ func _recoger() -> void:
 			tiros_restantes = 3 # 1/6 de probabilidad (Número 6)
 		_tiro_recogida = _tiro
 		break
+	if poder_actual == -1:
+		_restaurar_originales()
 	_actualizar_estado()
 
 
@@ -199,7 +200,7 @@ func _guardar_originales() -> void:
 	# Los poderes viejos restauran valores fijos. Guardamos el estado real
 	# y aislamos sus materiales para que muchas activaciones no lo alteren.
 	_originales.clear()
-	for bola in get_tree().get_nodes_in_group("bolas_color"):
+	for bola in preload("res://scripts/mesa_grupos.gd").obtener(self):
 		if bola.is_queued_for_deletion():
 			continue
 		var mallas: Array[Dictionary] = []
@@ -214,6 +215,12 @@ func _terminar_poder() -> void:
 	if poder_actual == -1:
 		return
 	_controladores[poder_actual].call(PODERES[poder_actual]["desactivar"])
+	_restaurar_originales()
+	poder_actual = -1
+	tiros_restantes = 0
+
+
+func _restaurar_originales() -> void:
 	for datos in _originales:
 		var bola = datos["bola"]
 		if not is_instance_valid(bola) or bola.is_queued_for_deletion():
@@ -224,41 +231,28 @@ func _terminar_poder() -> void:
 			if is_instance_valid(malla["nodo"]):
 				malla["nodo"].material_override = malla["override"]
 	_originales.clear()
-	poder_actual = -1
-	tiros_restantes = 0
 
 
 func _quitar_activador() -> void:
+	_posiciones_anteriores.clear()
 	if is_instance_valid(activador):
 		activador.hide()
 		activador.queue_free()
 	activador = null
 
 
-func _espera_inicial() -> String:
-	var partida = _sala.get_node_or_null("Partida")
-	# Las escenas de prueba sin reglas conservan su funcionamiento independiente.
-	if partida == null:
-		return ""
-	var reglas = partida.reglas
-	if reglas.grupos.has(reglas.Grupo.SIN_ASIGNAR):
-		return "Esperando asignación de lisas y rayadas"
-	if reglas.poderes_desbloqueados():
-		return ""
-	if not reglas.tiros_con_grupo[0] and not reglas.tiros_con_grupo[1]:
-		return "Esperando un tiro de cada jugador"
-	var jugador := 1 if not reglas.tiros_con_grupo[0] else 2
-	return "Esperando un tiro del jugador %d" % jugador
+func troneras_libres() -> Array[Vector3]:
+	var destinos: Array[Vector3] = []
+	var tapas = _controladores.get(TipoPoder.TRONERAS)
+	for i in range(6):
+		if tapas != null and tapas.powerup_troneras_activo and tapas.seleccionadas.has(i):
+			continue
+		var centro: Vector2 = preload("res://scripts/troneras.gd").CENTROS[i]
+		# Apuntar al interior del hueco, no al centro de la tapa.
+		destinos.append(_sala.to_global(Vector3(signf(centro.x) * 5.01, 4.327, signf(centro.y) * (2.67 if centro.x == 0 else 2.53))))
+	return destinos
 
 
 func _actualizar_estado() -> void:
-	if not habilitado:
-		_estado.text = "Power-ups apagados · Espacio para activar"
-	elif not _espera_inicial().is_empty():
-		_estado.text = "Power-ups encendidos · %s · Espacio para apagar" % _espera_inicial()
-	elif poder_actual != -1:
-		_estado.text = "%s · %d tiro(s) restantes · Espacio para apagar" % [PODERES[poder_actual]["nombre"], tiros_restantes]
-	elif is_instance_valid(activador):
-		_estado.text = "Tocá el ? con la blanca · Poder sorpresa · Espacio para apagar"
-	else:
-		_estado.text = "Power-ups encendidos · Esperando activador · Espacio para apagar"
+	if not _sala.arbitro and _sala.has_node("Partida/HUD/Panel"):
+		_sala.get_node("Partida/HUD/Panel").actualizar()
