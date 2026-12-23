@@ -8,6 +8,7 @@ import { check } from './check.mjs'
 const local = '127.0.0.1'
 const port = Number(process.env.PORT || 10000)
 const enginePort = 19081
+const panel = process.argv.find(arg => /^--control=\d+$/.test(arg))
 const dev = process.argv.includes('--local') && !process.env.RENDER
 let ready = false
 let verified = false
@@ -53,6 +54,7 @@ const args = ['--headless', '--audio-driver', 'Dummy', '--script', 'res://online
   '--', '--ip=' + local, '--puerto=' + enginePort]
 if (!dev) args.push('--api=' + internal.address().port)
 else args.push('--datos=res://.godot/local-' + process.pid + '.cfg')
+if (panel) args.push('--panel', panel)
 const env = {...process.env}
 delete env.DATABASE_URL
 const engine = spawn(process.env.GODOT_BIN || 'godot', args, {env, stdio:['ignore','pipe','inherit']})
@@ -60,7 +62,7 @@ engine.stdout.on('data', data => {
   process.stdout.write(data)
   if (!ready && data.toString().includes('Simply Pool en ')) {
     ready = true
-    if (!dev) check('ws://127.0.0.1:' + port).then(() => {
+    if (!dev && !panel) check('ws://127.0.0.1:' + port).then(() => {
       verified = true
       console.log('Mesa privada verificada con dos clientes')
       if (process.env.RENDER_EXTERNAL_HOSTNAME) setTimeout(async () => {
@@ -103,4 +105,4 @@ server.on('upgrade', (req, socket, head) => {
   if (head.length) target.write(head)
   socket.pipe(target).pipe(socket)
 })
-server.listen(port, dev ? local : '0.0.0.0', () => console.log('HTTP listening:', port))
+server.listen(port, dev || panel ? local : '0.0.0.0', () => console.log('HTTP listening:', port))

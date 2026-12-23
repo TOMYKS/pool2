@@ -55,8 +55,8 @@ let busy = 0
 export async function account({nombre, clave, crear}) {
   if (typeof nombre !== 'string' || !/^[A-Za-z0-9_]{3,18}$/.test(nombre))
     return {error:'Usá de 3 a 18 letras sin tildes, números o guion bajo.'}
-  if (typeof clave !== 'string' || clave.length < 12 || clave.length > 96)
-    return {error:'Usá una contraseña de 12 a 96 caracteres.'}
+  if (typeof clave !== 'string' || !clave.length || [...clave].length > 96)
+    return {error:'Ingresá una contraseña de hasta 96 caracteres.'}
   const name = nombre.toLowerCase()
   const now = Date.now()
   for (const [k, value] of attempts) if (value.until < now) attempts.delete(k)
