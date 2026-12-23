@@ -1,0 +1,11 @@
+*
+!assets/
+!physics/
+!scenes/
+!scripts/
+!online/
+!deploy/
+!project.godot
+!LogoNuevo.png
+!LogoNuevo.png.import
+**/.env*
