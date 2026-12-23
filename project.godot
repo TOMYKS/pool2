@@ -40,6 +40,10 @@ jolt_physics_3d/simulation/continuous_cd_movement_threshold=0.03
 jolt_physics_3d/simulation/continuous_cd_max_penetration=0.003
 jolt_physics_3d/limits/max_angular_velocity=2000.0
 
+[pool]
+
+online_habilitado=true
+
 [rendering]
 
 rendering_device/driver.windows="d3d12"

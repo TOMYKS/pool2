@@ -11,6 +11,7 @@ WORKDIR /srv/pool
 COPY --chown=node:node . .
 RUN chown node:node /srv/pool
 USER node
+RUN POOL_BUILD=server node deploy/prepare.mjs
 RUN godot --headless --import --single-threaded-scene --quiet && godot --headless --check-only --script res://online/servidor.gd
 EXPOSE 10000
 CMD ["node","deploy/server.mjs"]
