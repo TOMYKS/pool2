@@ -8,6 +8,10 @@ var origenes := {}
 var progreso := 1.0
 var anterior := []
 var mallas := {}
+var cola := []
+var duracion := 0.033
+var reloj := 0
+var espera := 0.0
 
 static func capturar(sala) -> Dictionary:
 	var p = sala.partida
@@ -56,8 +60,10 @@ func actualizar(sala, d: Dictionary) -> void:
 	if not r.en_tiro and d.tiro:
 		p.tutorial_completado[r.turno - 1] = true
 		sala.cancelar_apuntado()
-		sala.sonido_taco.play()
-		if p.asiento == r.turno:
+		if p.asiento != d.turno:
+			sala.sonido_taco.volume_db = -4
+			sala.sonido_taco.play()
+		if p.asiento == d.turno:
 			sala.mostrar_tiro()
 	if d.embocadas.size() > r.embocadas_partida.size() or (sala.ball.visible and not d.bolas.has(0)):
 		sala.sonido_pocket.play()
@@ -90,29 +96,60 @@ func actualizar(sala, d: Dictionary) -> void:
 		p._actualizar_hud()
 	elif p.modo == 2:
 		p.get_node("HUD/Panel").actualizar_reloj()
-	destinos = d.bolas
-	origenes.clear()
-	progreso = 0.0 if d.tiro else 1.0
-	for n in destinos:
-		if d.tiro:
-			origenes[n] = cuerpos[n].global_transform
-		else:
-			cuerpos[n].global_transform = destinos[n]
+	if d.tiro:
+		if inicio or cambio:
+			espera = 0.055
+			reloj = 0
+		cola.append(d)
+		if cola.size() > 5:
+			cola.pop_front()
+	else:
+		cola.clear()
+		progreso = 1.0
+		for n in d.bolas:
+			cuerpos[n].global_transform = d.bolas[n]
 	if cambio:
 		p.guia.hide()
 		p._control_camara(not d.tiro and not d.mano)
-		if not d.tiro:
-			var mi_turno: bool = p.asiento == d.turno and not d.mano
-			sala.cambiar_camara(sala.camera if mi_turno else sala.camera_mesa, inicio)
-			if d.mano:
-				p.sonido_falta.play()
+		if p.asiento != d.turno:
+			sala.cancelar_apuntado()
+			p.red.vista_espectador()
+		elif not d.tiro:
+			sala.cambiar_camara(sala.camera_mesa if d.mano else sala.camera, inicio)
+		if not d.tiro and d.mano:
+			p.sonido_falta.play()
 
 func interpolar(delta: float) -> void:
-	if progreso >= 1.0:
+	if espera > 0.0:
+		espera -= delta
 		return
-	progreso = minf(1.0, progreso + delta * 30.0)
-	for n in destinos:
-		cuerpos[n].global_transform = origenes[n].interpolate_with(destinos[n], progreso)
+	var tiempo := delta * (1.15 if cola.size() > 3 else 1.0)
+	while tiempo > 0.0:
+		if progreso >= 1.0:
+			if cola.is_empty():
+				return
+			var d: Dictionary = cola.pop_front()
+			var ms: int = d.get("ms", reloj + 33)
+			duracion = clampf((ms - reloj) / 1000.0, 0.016, 0.065) if reloj else 0.033
+			reloj = ms
+			progreso = 0.0
+			destinos = d.bolas
+			origenes.clear()
+			for n in destinos:
+				if cuerpos.has(n):
+					origenes[n] = cuerpos[n].global_transform
+			for golpe in d.get("impactos", []):
+				if cuerpos.has(golpe[0]):
+					var audio = cuerpos[golpe[0]].get_node_or_null("SonidoChoqueBlanca" if golpe[1] else "SonidoChoque")
+					if audio:
+						audio.volume_db = lerpf(-15, 3, clampf(golpe[2]/20.0, 0, 1))
+						audio.play()
+		var restante := (1.0 - progreso) * duracion
+		progreso = 1.0 if tiempo >= restante else progreso + tiempo / duracion
+		tiempo -= restante
+		for n in origenes:
+			if cuerpos.has(n):
+				cuerpos[n].global_transform = origenes[n].interpolate_with(destinos[n], progreso)
 
 func poderes(s, d: Dictionary) -> void:
 	if d.activador == null:

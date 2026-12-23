@@ -5,6 +5,11 @@ extends SceneTree
 const Sala = preload("res://scenes/sala.tscn")
 const Estado = preload("res://online/estado.gd")
 const LIMITE := 64
+var max_mesas := 32
+var drenando := false
+var guardando := 0
+var panel := false
+var informe := ""
 var entrada := TCPServer.new()
 var clientes := {}
 var privados := {}
@@ -19,7 +24,10 @@ var api := ""
 
 func _initialize() -> void:
 	for arg in OS.get_cmdline_user_args():
+		if arg == "--panel":
+			panel = true
 		if arg.begins_with("--api="):
+			max_mesas = 4
 			api = "http://127.0.0.1:" + arg.get_slice("=", 1)
 		if arg.begins_with("--puerto="):
 			puerto = arg.get_slice("=", 1).to_int()
@@ -29,6 +37,8 @@ func _initialize() -> void:
 			archivo = arg.trim_prefix("--datos=")
 		if arg.begins_with("--ip="):
 			ip = arg.trim_prefix("--ip=")
+	if panel:
+		max_mesas = 8
 	var carga := perfiles.load(archivo)
 	if carga != OK and carga != ERR_FILE_NOT_FOUND:
 		push_error("No se pudo leer el ranking.")
@@ -44,12 +54,37 @@ func _initialize() -> void:
 	Engine.max_fps = 60
 	print("Simply Pool en ", ip, " puerto ", puerto)
 
+func resumen() -> Dictionary:
+	var jugadores := 0
+	for c in clientes.values():
+		if not c.perfil.is_empty():
+			jugadores += 1
+	return {"op":"estado_servidor", "jugadores":jugadores, "mesas":mesas.size(),
+		"maximo":max_mesas, "cierre":drenando, "guardando":guardando, "pid":OS.get_process_id()}
+
+func actualizar_panel() -> void:
+	# Sólo el socket de control saliente a localhost admite órdenes.
+	while control.get_available_bytes() > 0:
+		var orden := control.get_u8()
+		if orden >= 1 and orden <= 32:
+			max_mesas = orden
+		elif orden == 100:
+			drenando = true
+		elif orden == 101:
+			drenando = false
+	var linea := JSON.stringify(resumen())
+	if linea != informe:
+		control.put_data((linea + "\n").to_utf8_buffer())
+		informe = linea
+
 func _process(_delta: float) -> bool:
 	var ahora := Time.get_ticks_msec()
 	if puerto_control > 0:
 		control.poll()
 		if control.get_status() not in [StreamPeerTCP.STATUS_CONNECTED, StreamPeerTCP.STATUS_CONNECTING]:
 			return true
+	if panel and control.get_status() == StreamPeerTCP.STATUS_CONNECTED:
+		actualizar_panel()
 	if entrada.is_connection_available():
 		var tcp := entrada.take_connection()
 		if clientes.size() < LIMITE:
@@ -62,6 +97,8 @@ func _process(_delta: float) -> bool:
 					"modo":0, "mesa":null, "ultimo":ahora, "paquetes":0, "ventana":ahora,
 					"ocupado":false, "cuenta":false, "consulta":0}
 	for ws in clientes.keys():
+		if not clientes.has(ws):
+			continue
 		var c: Dictionary = clientes[ws]
 		ws.poll()
 		if ws.get_ready_state() == WebSocketPeer.STATE_CLOSED or ahora - c.ultimo > 15000:
@@ -89,6 +126,9 @@ func _process(_delta: float) -> bool:
 			m.tirando = p.reglas.en_tiro
 			m.proximo = ahora + (32 if m.tirando else 500)
 			var estado := Estado.capturar(m.sala)
+			estado.impactos = p.impactos
+			estado.ms = ahora
+			p.impactos = []
 			for c in m.jugadores:
 				enviar(c, estado)
 	return false
@@ -120,6 +160,12 @@ func consultar(ruta: String, datos: Dictionary) -> Dictionary:
 	return respuesta
 
 func recibir(c: Dictionary, d: Dictionary) -> void:
+	if d.op == "estado_servidor":
+		var estado := resumen()
+		estado.erase("pid")
+		estado.erase("guardando")
+		enviar(c, estado)
+		return
 	if d.op == "ping":
 		enviar(c, {"op":"pong"})
 		return
@@ -162,19 +208,57 @@ func recibir(c: Dictionary, d: Dictionary) -> void:
 				id = "guest-" + id
 				c.nombre += " (invitado)"
 		for otro in clientes.values():
+			if otro.perfil == id and otro.mesa == null and not otro.ocupado:
+				# Reemplazar sólo una sesión de menú del mismo titular.
+				salir(otro)
+				clientes.erase(otro.ws)
+				otro.ws.close()
+				continue
 			if otro.perfil == id:
 				error(c, "Este perfil ya está conectado.")
 				return
 		c.perfil = id
-		enviar(c, {"op":"listo"})
+		enviar(c, {"op":"listo", "version":3})
+		return
+	if not c.codigo.is_empty() and c.get("anfitrion", false):
+		if d.op == "ajustes":
+			if d.get("modo") not in [0.0,1.0,2.0] or d.get("minutos") not in [1.0,3.0,5.0,10.0]:
+				return
+			var lista = d.get("poderes")
+			if not lista is Array or lista.is_empty() or lista.size() > 8:
+				return
+			var indices := []
+			for n in lista:
+				if not n is float or n != floor(n) or n < 0 or n > 7 or int(n) in indices:
+					return
+				indices.append(int(n))
+			c.modo = int(d.modo)
+			c.minutos = int(d.minutos)
+			c.poderes = indices
+			informar(c)
+		elif d.op == "inicio_sala" and clientes.has(c.invitado):
+			var b: Dictionary = clientes[c.invitado]
+			liberar(c, b)
+			empezar(c, b, false)
 		return
 	if not c.cola.is_empty() or not c.codigo.is_empty():
+		return
+	if d.op in ["unir", "crear", "normal", "competitiva"] and (drenando or mesas.size() >= max_mesas):
+		error(c, "Servidor en cierre." if drenando else "Todas las mesas están ocupadas.")
 		return
 	if d.op == "unir":
 		if not d.get("codigo") is String or not privados.has(d.codigo):
 			error(c, "El código no corresponde a una sala abierta.")
 			return
 		var host: Dictionary = privados[d.codigo]
+		if host.get("anfitrion", false):
+			if clientes.has(host.invitado):
+				error(c, "La sala ya tiene dos jugadores.")
+				return
+			host.invitado = c.ws
+			c.codigo = d.codigo
+			informar(host)
+			return
 		privados.erase(d.codigo)
 		host.codigo = ""
 		empezar(host, c, false)
@@ -192,7 +276,14 @@ func recibir(c: Dictionary, d: Dictionary) -> void:
 				codigo = Crypto.new().generate_random_bytes(3).hex_encode().to_upper()
 			c.codigo = codigo
 			privados[codigo] = c
-			enviar(c, {"op":"sala", "codigo":codigo})
+			if d.get("lobby") == true:
+				c.anfitrion = true
+				c.invitado = null
+				c.minutos = 3
+				c.poderes = range(8)
+				informar(c)
+			else:
+				enviar(c, {"op":"sala", "codigo":codigo})
 		"normal", "competitiva":
 			if d.op == "competitiva" and not api.is_empty() and not c.cuenta:
 				error(c, "Iniciá sesión para jugar por Elo.")
@@ -204,10 +295,26 @@ func recibir(c: Dictionary, d: Dictionary) -> void:
 			c.cola = d.op
 			enviar(c, {"op":"espera"})
 
+func informar(host: Dictionary) -> void:
+	var invitado = clientes.get(host.invitado)
+	var datos := {"op":"lobby", "codigo":host.codigo, "host":true, "modo":host.modo,
+		"minutos":host.minutos, "poderes":host.poderes, "rival":invitado.nombre if invitado != null else ""}
+	enviar(host, datos)
+	if invitado != null:
+		datos.host = false
+		datos.rival = host.nombre
+		enviar(invitado, datos)
+
+func liberar(host: Dictionary, b: Dictionary) -> void:
+	privados.erase(host.codigo)
+	host.codigo = ""
+	b.codigo = ""
+	host.invitado = null
+
 func empezar(a: Dictionary, b: Dictionary, ranked: bool) -> void:
 	a.cola = ""
 	b.cola = ""
-	if not api.is_empty() and mesas.size() >= 4:
+	if drenando or mesas.size() >= max_mesas:
 		for c in [a,b]:
 			error(c, "Todas las mesas están ocupadas. Probá en unos minutos.")
 		return
@@ -228,6 +335,9 @@ func empezar(a: Dictionary, b: Dictionary, ranked: bool) -> void:
 	if p.nombres[0] == p.nombres[1]:
 		p.nombres[1] += " (2)"
 	p.modo = a.modo
+	p.segundos = a.get("minutos", 3) * 60
+	if a.has("poderes"):
+		sala.get_node("Powerups").permitidos = a.poderes.duplicate()
 	p.competitivo = ranked
 	p.con_powerups = p.modo == 1
 	p.comenzar_partida(false)
@@ -240,7 +350,7 @@ func empezar(a: Dictionary, b: Dictionary, ranked: bool) -> void:
 		c.mesa = m
 		c.asiento = i + 1
 		enviar(c, {"op":"inicio", "asiento":i + 1, "nombres":p.nombres, "modo":p.modo,
-			"competitivo":ranked, "estado":Estado.capturar(sala)})
+			"minutos":a.get("minutos", 3), "competitivo":ranked, "estado":Estado.capturar(sala)})
 
 func vector(datos) -> Variant:
 	if not datos is Array or datos.size() != 3:
@@ -253,6 +363,21 @@ func vector(datos) -> Variant:
 func jugar(c: Dictionary, d: Dictionary) -> void:
 	var sala = c.mesa.sala
 	var p = sala.partida
+	if d.op == "luces" and d.get("valor") is bool:
+		for participante in c.mesa.jugadores:
+			enviar(participante, {"op":"luces", "valor":d.valor})
+		return
+	if d.op == "vista":
+		if p.terminada or p.reglas.turno != c.asiento:
+			return
+		var pose = d.get("pose")
+		if not pose is Array or pose.size() not in [8,14]:
+			return
+		for n in pose:
+			if not n is float or not is_finite(n) or absf(n) > 200:
+				return
+		enviar(c.mesa.jugadores[2 - c.asiento], {"op":"vista", "pose":pose})
+		return
 	if p.terminada or p.reglas.turno != c.asiento or p.reglas.en_tiro:
 		enviar(c, {"op":"rechazo"})
 		return
@@ -318,7 +443,9 @@ func finalizar(m: Dictionary) -> void:
 			c.mesa = null
 			c.ocupado = true
 		m.sala.get_parent().queue_free()
+		guardando += 1
 		var res := await consultar("/resultado", datos)
+		guardando -= 1
 		for c in m.jugadores:
 			var victoria: bool = c.asiento == ganador
 			enviar(c, {"op":"fin", "ganador":ganador, "texto":mensaje,
@@ -338,7 +465,17 @@ func finalizar(m: Dictionary) -> void:
 	m.sala.get_parent().queue_free()
 
 func salir(c: Dictionary) -> void:
-	privados.erase(c.codigo)
+	if privados.has(c.codigo):
+		var host: Dictionary = privados[c.codigo]
+		if host.ws == c.ws:
+			privados.erase(c.codigo)
+			if clientes.has(c.get("invitado")):
+				var invitado: Dictionary = clientes[c.invitado]
+				invitado.codigo = ""
+				error(invitado, "El anfitrión cerró la sala.")
+		else:
+			host.invitado = null
+			informar(host)
 	c.cola = ""
 	if c.mesa != null:
 		var p = c.mesa.sala.partida
