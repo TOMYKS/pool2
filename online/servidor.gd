@@ -15,9 +15,12 @@ var control := StreamPeerTCP.new()
 var puerto_control := 0
 var puerto := 9080
 var ip := "*"
+var api := ""
 
 func _initialize() -> void:
 	for arg in OS.get_cmdline_user_args():
+		if arg.begins_with("--api="):
+			api = "http://127.0.0.1:" + arg.get_slice("=", 1)
 		if arg.begins_with("--puerto="):
 			puerto = arg.get_slice("=", 1).to_int()
 		if arg.begins_with("--control="):
@@ -38,7 +41,7 @@ func _initialize() -> void:
 	if puerto_control > 0 and control.connect_to_host("127.0.0.1", puerto_control) != OK:
 		quit(1)
 		return
-	Engine.max_fps = 120
+	Engine.max_fps = 60
 	print("Simply Pool en ", ip, " puerto ", puerto)
 
 func _process(_delta: float) -> bool:
@@ -56,7 +59,8 @@ func _process(_delta: float) -> bool:
 			ws.heartbeat_interval = 5.0
 			if ws.accept_stream(tcp) == OK:
 				clientes[ws] = {"ws":ws, "perfil":"", "nombre":"", "codigo":"", "cola":"",
-					"modo":0, "mesa":null, "ultimo":ahora, "paquetes":0, "ventana":ahora}
+					"modo":0, "mesa":null, "ultimo":ahora, "paquetes":0, "ventana":ahora,
+					"ocupado":false, "cuenta":false, "consulta":0}
 	for ws in clientes.keys():
 		var c: Dictionary = clientes[ws]
 		ws.poll()
@@ -83,7 +87,7 @@ func _process(_delta: float) -> bool:
 			finalizar(m)
 		elif ahora >= m.proximo or p.reglas.en_tiro != m.tirando:
 			m.tirando = p.reglas.en_tiro
-			m.proximo = ahora + (30 if m.tirando else 240)
+			m.proximo = ahora + (32 if m.tirando else 500)
 			var estado := Estado.capturar(m.sala)
 			for c in m.jugadores:
 				enviar(c, estado)
@@ -99,14 +103,40 @@ func enviar(c: Dictionary, datos: Dictionary) -> void:
 func error(c: Dictionary, texto: String) -> void:
 	enviar(c, {"op":"error", "texto":texto})
 
+func consultar(ruta: String, datos: Dictionary) -> Dictionary:
+	var solicitud := HTTPRequest.new()
+	root.add_child(solicitud)
+	solicitud.timeout = 12.0
+	var respuesta := {}
+	if solicitud.request(api + ruta, ["Content-Type: application/json"], HTTPClient.METHOD_POST, JSON.stringify(datos)) == OK:
+		var r: Array = await solicitud.request_completed
+		if r[0] == HTTPRequest.RESULT_SUCCESS and r[1] == 200:
+			var dato = JSON.parse_string(r[3].get_string_from_utf8())
+			if dato is Dictionary:
+				respuesta = dato
+	solicitud.queue_free()
+	if respuesta.is_empty():
+		return {"error":"No se pudo consultar la base de datos. Volvé a intentar."}
+	return respuesta
+
 func recibir(c: Dictionary, d: Dictionary) -> void:
 	if d.op == "ping":
 		enviar(c, {"op":"pong"})
+		return
+	if c.ocupado:
 		return
 	if c.mesa != null:
 		jugar(c, d)
 		return
 	if c.perfil.is_empty():
+		if d.op == "cuenta" and not api.is_empty():
+			c.ocupado = true
+			var cuenta := await consultar("/cuenta", d)
+			if cuenta.has("error"):
+				error(c, cuenta.error)
+			else:
+				enviar(c, {"op":"cuenta", "token":cuenta.token, "nombre":cuenta.nombre})
+			return
 		if d.op != "hola" or not d.get("token") is String or d.token.length() != 64 or not d.token.is_valid_hex_number():
 			error(c, "Perfil inválido.")
 			return
@@ -114,12 +144,28 @@ func recibir(c: Dictionary, d: Dictionary) -> void:
 			error(c, "Ingresá un nombre.")
 			return
 		var id: String = d.token.sha256_text()
+		c.nombre = d.nombre.strip_escapes().strip_edges().left(18)
+		if not api.is_empty():
+			if d.get("cuenta") == true:
+				c.ocupado = true
+				var sesion := await consultar("/sesion", {"token":d.token})
+				if not clientes.has(c.ws):
+					return
+				if sesion.has("error"):
+					error(c, sesion.error)
+					return
+				c.ocupado = false
+				c.cuenta = true
+				id = sesion.perfil
+				c.nombre = sesion.nombre
+			else:
+				id = "guest-" + id
+				c.nombre += " (invitado)"
 		for otro in clientes.values():
 			if otro.perfil == id:
 				error(c, "Este perfil ya está conectado.")
 				return
 		c.perfil = id
-		c.nombre = d.nombre.strip_escapes().strip_edges().left(18)
 		enviar(c, {"op":"listo"})
 		return
 	if not c.cola.is_empty() or not c.codigo.is_empty():
@@ -148,6 +194,9 @@ func recibir(c: Dictionary, d: Dictionary) -> void:
 			privados[codigo] = c
 			enviar(c, {"op":"sala", "codigo":codigo})
 		"normal", "competitiva":
+			if d.op == "competitiva" and not api.is_empty() and not c.cuenta:
+				error(c, "Iniciá sesión para jugar por Elo.")
+				return
 			for otro in clientes.values():
 				if otro.cola == d.op and otro.modo == c.modo:
 					empezar(otro, c, d.op == "competitiva")
@@ -158,6 +207,10 @@ func recibir(c: Dictionary, d: Dictionary) -> void:
 func empezar(a: Dictionary, b: Dictionary, ranked: bool) -> void:
 	a.cola = ""
 	b.cola = ""
+	if not api.is_empty() and mesas.size() >= 4:
+		for c in [a,b]:
+			error(c, "Todas las mesas están ocupadas. Probá en unos minutos.")
+		return
 	b.modo = a.modo
 	var jugadores := [a, b]
 	jugadores.shuffle()
@@ -167,6 +220,8 @@ func empezar(a: Dictionary, b: Dictionary, ranked: bool) -> void:
 	root.add_child(vista)
 	var sala = Sala.instantiate()
 	sala.arbitro = true
+	for nodo in ["Ambiente", "Cartel Neon", "WorldEnvironment"]:
+		sala.get_node(nodo).free()
 	vista.add_child(sala)
 	var p = sala.partida
 	p.nombres = [jugadores[0].nombre, jugadores[1].nombre]
@@ -228,6 +283,15 @@ func elo(c: Dictionary) -> int:
 	return perfiles.get_value(str(c.modo), c.perfil, {}).get("elo", 1000)
 
 func ranking(c: Dictionary) -> void:
+	if not api.is_empty():
+		c.ocupado = true
+		var datos := await consultar("/ranking", {"modo":c.modo, "perfil":c.perfil})
+		if datos.has("error"):
+			error(c, datos.error)
+		else:
+			datos.op = "ranking"
+			enviar(c, datos)
+		return
 	var lista := []
 	var clave := str(c.modo)
 	if perfiles.has_section(clave):
@@ -244,6 +308,23 @@ func finalizar(m: Dictionary) -> void:
 	var pierde: Dictionary = m.jugadores[2 - p.reglas.ganador]
 	var puntos := 0
 	var guardado := true
+	mesas.erase(m)
+	if p.competitivo and not api.is_empty():
+		var ganador: int = p.reglas.ganador
+		var mensaje: String = p._mensaje
+		var datos := {"modo":p.modo, "gana":{"perfil":gana.perfil, "nombre":gana.nombre},
+			"pierde":{"perfil":pierde.perfil, "nombre":pierde.nombre}}
+		for c in m.jugadores:
+			c.mesa = null
+			c.ocupado = true
+		m.sala.get_parent().queue_free()
+		var res := await consultar("/resultado", datos)
+		for c in m.jugadores:
+			var victoria: bool = c.asiento == ganador
+			enviar(c, {"op":"fin", "ganador":ganador, "texto":mensaje,
+				"elo":res.get("ganador" if victoria else "perdedor", 0),
+				"delta":int(res.get("delta", 0)) * (1 if victoria else -1), "guardado":not res.has("error")})
+		return
 	if p.competitivo:
 		puntos = maxi(1, roundi(32.0 / (1.0 + pow(10.0, (elo(gana) - elo(pierde)) / 400.0))))
 		for c in m.jugadores:
@@ -254,7 +335,6 @@ func finalizar(m: Dictionary) -> void:
 		c.mesa = null
 		enviar(c, {"op":"fin", "ganador":p.reglas.ganador, "texto":p._mensaje, "elo":elo(c),
 			"delta":puntos if c.asiento == p.reglas.ganador else -puntos, "guardado":guardado})
-	mesas.erase(m)
 	m.sala.get_parent().queue_free()
 
 func salir(c: Dictionary) -> void:
