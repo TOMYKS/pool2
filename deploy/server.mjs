@@ -30,7 +30,7 @@ const internal = http.createServer(async (req, res) => {
   if (req.method !== 'POST') return res.writeHead(404).end()
   try {
     const methods = new Map([['/ranking',database.ranking],['/resultado',database.result],
-      ['/cuenta',database.account],['/sesion',database.session]])
+      ['/cuenta',database.account],['/sesion',database.session],['/historial',database.history]])
     if (!methods.has(req.url)) throw Error()
     let body = ''
     req.setEncoding('utf8')
