@@ -433,7 +433,7 @@ func alojar() -> void:
 	var args := PackedStringArray(["--headless"])
 	if OS.has_feature("editor"):
 		args.append_array(["--path", ProjectSettings.globalize_path("res://").trim_suffix("/")])
-	args.append_array(["--script", "res://online/servidor.gd", "--", "--control=" + str(control.get_local_port()), "--lan", "--datos=user://ranking_lan.cfg"])
+	args.append_array(["--audio-driver", "Dummy", "--", "--lan-host", "--control=" + str(control.get_local_port()), "--lan", "--ip=0.0.0.0", "--datos=user://ranking_lan.cfg"])
 	var pid := OS.create_process(OS.get_executable_path(), args)
 	if pid <= 0:
 		fallo("No se pudo abrir el servidor.")
