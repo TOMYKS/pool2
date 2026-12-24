@@ -29,6 +29,11 @@ func probar():
 					assert(angulo - anterior < 0.1)
 					anterior = angulo
 				assert(s.camera_mesa.current)
+				var lado_fijo: float = signf(s.camera_mesa.position.z)
+				s.cambiar_camara(s.cenital, true)
+				assert(signf(s.cenital.position.z) == -lado_fijo)
+				s.cambiar_camara(s.camera_mesa, true)
+				assert(signf(s.camera_mesa.position.z) == lado_fijo)
 				pruebas += 1
 	print("Transiciones verificadas: ", pruebas)
 	quit()

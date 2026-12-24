@@ -23,10 +23,10 @@ func equipo(nombre, modo):
 	c.perfil.clear()
 	c.perfil.load(c.archivo)
 	c.modo = modo
-	c.red_local()
-	c.nombre.text = nombre
-	c.destino.text = "ws://127.0.0.1:19080"
-	c.opciones()
+	c.principal = "ws://127.0.0.1:19080"
+	c.seleccionado = c.principal
+	c.perfil.set_value("datos", "nombre", nombre)
+	c.menu()
 	return c
 
 func verificar(valor, mensaje):
@@ -49,12 +49,12 @@ func probar():
 			var b = await equipo("Juan", modo)
 			if tipo == "privada":
 				a.buscar("crear")
-				if not await esperar(func(): return a.ui.contenido.get_child(0).text.begins_with("Sala ")):
+				if not await esperar(func(): return not a.sala_privada.is_empty()):
 					push_error("No se creó sala")
 					quit(1)
 					return
 				b.privada()
-				b.codigo.text = a.ui.contenido.get_child(0).text.trim_prefix("Sala ")
+				b.codigo.text = a.sala_privada.codigo
 				b.buscar("unir")
 				if not await esperar(func(): return not a.comenzar.disabled and not b.sala_privada.is_empty()):
 					push_error("Lobby sin invitado")
@@ -121,7 +121,11 @@ func probar():
 	var cliente = await equipo("Ana", 1)
 	cliente.buscar("ranking")
 	verificar(await esperar(func(): return cliente.ui.contenido.get_child(0).text == "Ranking"), "Ranking")
-	verificar("1016" in cliente.ui.contenido.get_child(1).text, "Ranking persistido")
+	var entradas := []
+	for elemento in cliente.ui.contenido.get_children():
+		if elemento is Label:
+			entradas.append(elemento.text)
+	verificar("1016" in " ".join(entradas), "Ranking persistido")
 	cliente.get_viewport().queue_free()
 	await process_frame
 	for nombre in ["Ana", "Juan"]:
