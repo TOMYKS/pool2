@@ -18,11 +18,130 @@ var cuadro := {}
 var llegada := 0
 var ultimo_ms := 0
 var jitter := 0.0
+var pico := 0.0
 var objetivo := 0.095
 var velocidades := {}
 var adelantado := 0.0
+var sin_datos := 0.0
 var red_anterior := {}
 var local := false
+
+# Anticipo visual de la blanca. El cuerpo, las reglas y los impactos
+# siempre pertenecen al estado confirmado por el servidor.
+var anticipo := 0.0
+var eje := Vector3.ZERO
+var centro := Vector3.ZERO
+var origen_visual := Vector3.ZERO
+var transcurrido := 0.0
+var ventana := 0.0
+
+func anticipar(sala, impulso: Vector3, ping_ms: int) -> void:
+	if reproduciendo or local or not mallas.has(0) or sala.get_node("Powerups").poder_actual != -1:
+		return
+	impulso.y = 0
+	var rapidez: float = impulso.length() / sala.ball.mass
+	if rapidez < 0.45:
+		return
+	eje = impulso.normalized()
+	centro = sala.ball.global_position
+	ventana = clampf(ping_ms*0.001 + objetivo + 0.033, 0.12, 0.44)
+	# En un saque potente la confirmación puede llegar después del
+	# primer choque. En ese caso anticipar solo cámara y sonido.
+	if rapidez * ventana > 1.5:
+		return
+	var distancia := minf(rapidez * ventana * 0.55, 0.45)
+	# Dejar recorrido para absorber la diferencia antes del primer contacto.
+	var consulta := PhysicsShapeQueryParameters3D.new()
+	consulta.shape = sala.ball.get_node("CollisionShape3D").shape
+	consulta.exclude = [sala.ball.get_rid(), sala.get_node("Mesa/Pano").get_rid()]
+	consulta.transform = Transform3D(Basis.IDENTITY, centro)
+	consulta.motion = eje * (distancia * 3.0 + 0.04)
+	var espacio: PhysicsDirectSpaceState3D = sala.get_world_3d().direct_space_state
+	if not espacio.intersect_shape(consulta, 1).is_empty():
+		return
+	var libre := espacio.cast_motion(consulta)
+	if libre.is_empty() or libre[0] < 0.999:
+		return
+	anticipo = distancia
+	origen_visual = mallas[0][0].position
+	transcurrido = 0.0
+
+func cancelar_anticipo() -> void:
+	if anticipo > 0.0:
+		if is_instance_valid(mallas[0][0]):
+			mallas[0][0].position = origen_visual
+		anticipo = 0.0
+
+func _animar_blanca(delta: float) -> void:
+	var bola: RigidBody3D = cuerpos[0]
+	var avance := (bola.global_position - centro).dot(eje)
+	if not bola.visible or avance < -0.001 or avance >= anticipo * 2.0:
+		cancelar_anticipo()
+		return
+	transcurrido += delta
+	var t := minf(1.0, transcurrido / ventana)
+	var distancia := anticipo * t * (2.0-t) * (1.0 - clampf(avance / (2.0*anticipo), 0.0, 1.0))
+	mallas[0][0].position = origen_visual + bola.global_basis.inverse() * (eje * distancia)
+
+# Solo los movimientos entre estados completos usan este formato.
+# Cabecera + 21 bytes por bola (id, posición float32, cuaternión snorm16)
+# + 6 bytes por sonido. Se conservan exactos los estados de inicio y reposo.
+const MARCA := 0x53ff
+const PASO := 21
+
+static func empaquetar(d: Dictionary) -> PackedByteArray:
+	if d.op != "mov" or d.bolas.size() > 255 or d.impactos.size() > 255:
+		return var_to_bytes(d)
+	var b := PackedByteArray()
+	b.resize(12 + PASO*d.bolas.size() + 6*d.impactos.size())
+	b.encode_u16(0, MARCA)
+	b.encode_u64(2, d.ms)
+	b[10] = d.bolas.size()
+	b[11] = d.impactos.size()
+	var i := 12
+	for n in d.bolas:
+		var t: Transform3D = d.bolas[n]
+		if n < 0 or n > 255 or not t.basis.get_scale().is_equal_approx(Vector3.ONE):
+			return var_to_bytes(d)
+		var q := t.basis.get_rotation_quaternion()
+		b[i] = n
+		b.encode_float(i+1, t.origin.x)
+		b.encode_float(i+5, t.origin.y)
+		b.encode_float(i+9, t.origin.z)
+		b.encode_s16(i+13, roundi(q.x*32767))
+		b.encode_s16(i+15, roundi(q.y*32767))
+		b.encode_s16(i+17, roundi(q.z*32767))
+		b.encode_s16(i+19, roundi(q.w*32767))
+		i += PASO
+	for golpe in d.impactos:
+		if golpe[0] < 0 or golpe[0] > 255:
+			return var_to_bytes(d)
+		b[i] = golpe[0]
+		b[i+1] = int(golpe[1])
+		b.encode_float(i+2, golpe[2])
+		i += 6
+	return b
+
+static func leer(b: PackedByteArray) -> Variant:
+	if b.size() < 2:
+		return null
+	if b.decode_u16(0) != MARCA:
+		return bytes_to_var(b)
+	if b.size() < 12 or b.size() != 12 + PASO*b[10] + 6*b[11]:
+		return null
+	var d := {"op":"mov", "ms":b.decode_u64(2), "bolas":{}, "impactos":[]}
+	var i := 12
+	for j in b[10]:
+		var pos := Vector3(b.decode_float(i+1), b.decode_float(i+5), b.decode_float(i+9))
+		var q := Quaternion(b.decode_s16(i+13), b.decode_s16(i+15), b.decode_s16(i+17), b.decode_s16(i+19))
+		if not pos.is_finite() or q.length_squared() < 1:
+			return null
+		d.bolas[b[i]] = Transform3D(Basis(q.normalized()), pos)
+		i += PASO
+	for j in b[11]:
+		d.impactos.append([b[i], b[i+1] != 0, b.decode_float(i+2)])
+		i += 6
+	return d
 
 # Cada delta se refiere al último paquete, nunca al cuadro que se está dibujando.
 func decodificar(d: Dictionary) -> Dictionary:
@@ -30,6 +149,7 @@ func decodificar(d: Dictionary) -> Dictionary:
 		var completo := red_anterior.duplicate()
 		completo.bolas = red_anterior.bolas.duplicate()
 		completo.bolas.merge(d.bolas, true)
+		completo.continuo = true
 		completo.ms = d.ms
 		completo.impactos = d.get("impactos", [])
 		red_anterior = completo
@@ -54,16 +174,18 @@ static func comprimir(d: Dictionary, previo: Dictionary) -> Dictionary:
 
 # Separar el tiempo de red del tiempo de render: los eventos y la física
 # se presentan juntos en una línea de tiempo ligeramente retrasada.
-func actualizar(sala, d: Dictionary) -> void:
+func actualizar(sala, d: Dictionary, ahora: int = Time.get_ticks_msec()) -> void:
 	if not reproduciendo and not d.tiro:
 		_aplicar_estado(sala, d)
 		return
-	var ahora := Time.get_ticks_msec()
 	var ms: int = d.get("ms", ultimo_ms + 33)
 	if reproduciendo and ultimo_ms > 0 and d.tiro:
 		var variacion := absf(float((ahora - llegada) - (ms - ultimo_ms)))
 		jitter = lerpf(jitter, variacion, 0.1)
-		objetivo = 0.04 if local else clampf(0.08 + jitter * 0.0015, 0.08, 0.15)
+		# Una ráfaga corta se diluye en el promedio. Mantener un margen
+		# unos segundos y soltarlo de forma gradual al estabilizarse la red.
+		pico = maxf(pico * 0.985, minf(variacion, 180.0))
+		objetivo = 0.04 if local else clampf(0.08 + maxf(jitter*0.0015, (pico-25)*0.00065), 0.08, 0.18)
 	llegada = ahora
 	ultimo_ms = ms
 	if not reproduciendo:
@@ -71,7 +193,7 @@ func actualizar(sala, d: Dictionary) -> void:
 		sala_reproducida = sala
 		reloj = ms - 33
 		progreso = 1.0
-		espera = 0.035 if local else objetivo
+		espera = 0.035 if local else minf(objetivo, 0.11)
 		velocidades.clear()
 		adelantado = 0.0
 		# Bloquear controles y comenzar la transición en cuanto el tiro llega.
@@ -174,6 +296,10 @@ func _aplicar_estado(sala, d: Dictionary, mover := true) -> void:
 		for n in d.bolas:
 			if cuerpos.has(n):
 				cuerpos[n].global_transform = d.bolas[n]
+	# El resultado puede tardar en guardarse. No iniciar otro turno.
+	if d.get("terminada", false):
+		p.red.fijar_vista_final()
+		return
 	if cambio:
 		p.guia.hide()
 		p._control_camara(not d.tiro and not d.mano)
@@ -185,7 +311,26 @@ func _aplicar_estado(sala, d: Dictionary, mover := true) -> void:
 		if not d.tiro and d.mano:
 			p.sonido_falta.play()
 
+func _tramo_adelantado() -> bool:
+	for n in cuadro.bolas:
+		if not destinos.has(n) or not cuerpos.has(n):
+			return false
+		var avance: Vector3 = cuadro.bolas[n].origin - destinos[n].origin
+		if avance.is_zero_approx():
+			continue
+		if not velocidades.has(n) or avance.dot(velocidades[n]) <= 0:
+			return false
+		var restante: Vector3 = cuadro.bolas[n].origin - cuerpos[n].global_position
+		if restante.dot(avance) > 0.000001:
+			return false
+	return true
+
 func interpolar(delta: float) -> void:
+	_interpolar_mesa(delta)
+	if anticipo > 0.0:
+		_animar_blanca(delta)
+
+func _interpolar_mesa(delta: float) -> void:
 	if not reproduciendo:
 		return
 	if espera > 0.0:
@@ -195,17 +340,23 @@ func interpolar(delta: float) -> void:
 		delta = -espera
 	var disponible := float(ultimo_ms - reloj) / 1000.0 + (1.0 - progreso) * duracion
 	var ritmo := clampf(1.0 + (disponible - objetivo) * 0.5, 0.95, 1.06)
+	if not local and disponible < 0.055 and cola.is_empty():
+		ritmo = 0.90
 	if disponible > 0.32:
 		ritmo = 1.25
 	# Continuar brevemente con la última velocidad, sin inventar impactos.
 	if progreso >= 1.0 and cola.is_empty():
-		var paso := minf(delta, 0.05 - adelantado)
+		# Distribuir el mismo máximo de 50 ms de recorrido en una
+		# desaceleración suave de 100 ms cuando se vacía la cola.
+		sin_datos = minf(0.10, sin_datos + delta)
+		var paso := sin_datos * (1.0 - 5.0*sin_datos) - adelantado
 		if paso > 0.0:
 			for n in velocidades:
 				if cuerpos.has(n):
 					cuerpos[n].global_position += velocidades[n] * paso
 			adelantado += paso
 		return
+	sin_datos = 0.0
 	var tiempo := delta * ritmo
 	while tiempo > 0.0:
 		if progreso >= 1.0:
@@ -214,6 +365,13 @@ func interpolar(delta: float) -> void:
 			cuadro = cola.pop_front()
 			var ms: int = cuadro.get("ms", reloj + 33)
 			duracion = clampf((ms - reloj) / 1000.0, 0.008, 0.10)
+			# Si ya se dibujó este tramo, no volver hacia atrás al llegar
+			# varios paquetes juntos. Nunca saltar impactos ni cambios de reglas.
+			if adelantado >= duracion and not cola.is_empty() and cuadro.get("continuo", false) and cuadro.impactos.is_empty() and _tramo_adelantado():
+				adelantado -= duracion
+				reloj = ms
+				destinos = cuadro.bolas
+				continue
 			velocidades.clear()
 			if adelantado > 0.0:
 				duracion = maxf(0.012, duracion - adelantado)
@@ -237,6 +395,8 @@ func interpolar(delta: float) -> void:
 		if progreso >= 0.99999:
 			progreso = 1.0
 			for golpe in cuadro.get("impactos", []):
+				if golpe[1]:
+					cancelar_anticipo()
 				if cuerpos.has(golpe[0]):
 					var sonido = cuerpos[golpe[0]].get_node_or_null("SonidoChoqueBlanca" if golpe[1] else "SonidoChoque")
 					if sonido:
@@ -244,6 +404,7 @@ func interpolar(delta: float) -> void:
 						sonido.play()
 			_aplicar_estado(sala_reproducida, cuadro, false)
 			if not cuadro.tiro:
+				cancelar_anticipo()
 				reproduciendo = false
 				for d in cola:
 					_aplicar_estado(sala_reproducida, d)

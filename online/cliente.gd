@@ -79,9 +79,17 @@ var destino: LineEdit
 var codigo: LineEdit
 var modo := 0
 var pendiente := false
+var vista_final := false
 var conectado := false
 var limite := 0
 var ping := 0
+var enviado_ms := -1
+var latencia := -1
+var pase := ""
+var recuperando := 0
+var rival_ausente := false
+var hasta_perfil := 0
+var saludo := {}
 var replica := Estado.new()
 var balance := ""
 var archivo := "user://online.cfg"
@@ -505,6 +513,35 @@ var rival: Label
 var minutos := 3
 var poderes := range(8)
 
+func ip_lan() -> String:
+	var posibles := {}
+	for interfaz in IP.get_local_interfaces():
+		var nombre_red := str(interfaz.friendly).to_lower()
+		for ip in interfaz.addresses:
+			if ":" in ip or ip.begins_with("127.") or ip.begins_with("169.254.") or ip == "0.0.0.0":
+				continue
+			var peso := 0
+			if ip.begins_with("192.168.") or ip.begins_with("10.") or (ip.begins_with("172.") and int(ip.get_slice(".", 1)) in range(16,32)):
+				peso += 10
+			for virtual in ["virtual", "vethernet", "vmware", "vpn", "tailscale", "docker", "zerotier"]:
+				if virtual in nombre_red:
+					peso -= 200
+					break
+			posibles[ip] = peso
+	# La ruta predeterminada distingue la interfaz activa de los adaptadores virtuales.
+	if OS.get_name() == "Windows" and posibles.size() > 1:
+		var salida := []
+		if OS.execute(OS.get_environment("SystemRoot").path_join("System32/route.exe"), ["print", "-4", "0.0.0.0"], salida) == 0:
+			for linea in str(salida[0]).split("\n"):
+				var campos := linea.replace("\t", " ").split(" ", false)
+				if campos.size() == 5 and campos[0] == "0.0.0.0" and campos[1] == "0.0.0.0" and posibles.has(campos[3]):
+					posibles[campos[3]] += 100.0 + 1.0 / (1 + int(campos[4]))
+	var mejor := ""
+	for ip in posibles:
+		if mejor.is_empty() or posibles[ip] > posibles[mejor]:
+			mejor = ip
+	return mejor
+
 func lobby(d: Dictionary) -> void:
 	var nueva: bool = sala_privada.is_empty()
 	sala_privada = d
@@ -520,11 +557,8 @@ func lobby(d: Dictionary) -> void:
 		copiar_codigo(d.codigo)
 	if d.host:
 		if servidor == LOCAL:
-			var ips := []
-			for ip in IP.get_local_addresses():
-				if "." in ip and not ip.begins_with("127.") and not ip.begins_with("169.254."):
-					ips.append(ip)
-			ui.texto("IP local: " + " / ".join(ips))
+			var ip := ip_lan()
+			ui.texto("IP para tu amigo: " + ip if not ip.is_empty() else "Conectate a la red local para compartir tu IP.")
 		rival = Label.new()
 		rival.text = "Esperando a tu amigo…" if d.rival.is_empty() else "Rival · " + d.rival
 		ui.contenido.add_child(rival)
@@ -593,11 +627,13 @@ func buscar(accion: String, sala_codigo := "") -> void:
 	var alias_jugador: String = perfil.get_value("datos", "nombre", "")
 	if autenticado:
 		alias_jugador = get_tree().get_meta("sesion_pool").nombre
-	conectar({"op":"hola", "nombre":alias_jugador if not alias_jugador.is_empty() else "Invitado", "token":token, "cuenta":autenticado, "compacto":true})
+	conectar({"op":"hola", "nombre":alias_jugador if not alias_jugador.is_empty() else "Invitado", "token":token, "cuenta":autenticado, "compacto":true, "recuperable":true, "binario":1})
 
 func conectar(datos: Dictionary) -> void:
 	cerrar()
 	solicitud = datos
+	saludo = datos if datos.op == "hola" else {}
+	hasta_perfil = 0
 	limite = Time.get_ticks_msec() + (100000 if servidor == principal else 10000)
 	ui.limpiar("Conectando", "El primer inicio del servidor puede demorar un minuto." if servidor == principal else "")
 	ui.boton("Cancelar", menu)
@@ -605,9 +641,38 @@ func conectar(datos: Dictionary) -> void:
 
 func abrir_socket() -> void:
 	reintento = 0
+	conectado = false
+	ping = 0
+	enviado_ms = -1
 	ws = WebSocketPeer.new()
 	if ws.connect_to_url(servidor) != OK:
 		fallo("Dirección inválida.")
+
+func reintentar_perfil() -> void:
+	var ahora := Time.get_ticks_msec()
+	if hasta_perfil == 0:
+		hasta_perfil = ahora + 18000
+	if saludo.is_empty() or ahora >= hasta_perfil:
+		fallo("La cuenta sigue ocupada en otro dispositivo.")
+		return
+	ws.close()
+	conectado = false
+	solicitud = saludo
+	reintento = ahora + 900
+	limite = hasta_perfil
+
+func recuperar(ahora: int) -> void:
+	if recuperando == 0:
+		recuperando = ahora + 12000
+		replica.cancelar_anticipo()
+		pendiente = true
+		partida.sala.cancelar_apuntado()
+		partida._control_camara(false)
+	ws.close()
+	conectado = false
+	solicitud = {"op":"recuperar", "pase":pase}
+	reintento = ahora + 450
+	limite = ahora + 3500
 
 func _process(delta: float) -> void:
 	consultar_estado()
@@ -615,6 +680,9 @@ func _process(delta: float) -> void:
 	if ws == null:
 		return
 	var ahora := Time.get_ticks_msec()
+	if recuperando > 0 and ahora >= recuperando:
+		fallo("No se pudo recuperar la conexión a tiempo.")
+		return
 	if reintento > 0:
 		if ahora >= reintento:
 			abrir_socket()
@@ -625,16 +693,17 @@ func _process(delta: float) -> void:
 			conectado = true
 			enviar(solicitud)
 			solicitud = {}
-			limite = ahora + 20000
-		if ahora >= ping:
+			limite = ahora + (3500 if recuperando > 0 else 20000)
+		if ahora >= ping and (enviado_ms < 0 or ahora - enviado_ms > 6000):
+			enviado_ms = ahora
 			enviar({"op":"ping"})
 			ping = ahora + 3000
 		while ws != null and ws.get_available_packet_count() > 0:
-			var mensaje = bytes_to_var(ws.get_packet())
+			var mensaje = Estado.leer(ws.get_packet())
 			if mensaje is Dictionary and mensaje.get("op") is String:
-				limite = ahora + 15000
+				limite = ahora + (7000 if not pase.is_empty() else 15000)
 				recibir(mensaje)
-		if partida.red != null:
+		if partida.red != null and recuperando == 0:
 			replica.interpolar(delta)
 			actualizar_vista(delta, ahora)
 			if not final_pendiente.is_empty() and not replica.reproduciendo:
@@ -646,13 +715,41 @@ func _process(delta: float) -> void:
 			aplicar_fin(final_pendiente)
 			final_pendiente = {}
 		return
-	if ws != null and ws.get_ready_state() == WebSocketPeer.STATE_CLOSED and not conectado and servidor == principal and ahora < limite:
+	if ws != null and not pase.is_empty() and not vista_final and (ws.get_ready_state() == WebSocketPeer.STATE_CLOSED or ahora > limite):
+		recuperar(ahora)
+	elif ws != null and ws.get_ready_state() == WebSocketPeer.STATE_CLOSED and not conectado and servidor == principal and ahora < limite:
 		reintento = ahora + 3000
 	elif ws != null and (ws.get_ready_state() == WebSocketPeer.STATE_CLOSED or ahora > limite):
 		fallo("Se perdió la conexión. Revisá la dirección y que el servidor esté encendido.")
 
 func recibir(d: Dictionary) -> void:
 	match d.op:
+		"pong":
+			if enviado_ms >= 0:
+				latencia = Time.get_ticks_msec() - enviado_ms
+				enviado_ms = -1
+		"ocupado":
+			reintentar_perfil()
+		"ausente":
+			rival_ausente = d.valor
+			ultima_pose = []
+		"recuperada":
+			recuperando = 0
+			pendiente = false
+			rival_ausente = d.ausente
+			ultima_pose = []
+			pose_rival = []
+			if is_instance_valid(palo):
+				palo.hide()
+			replica = Estado.new()
+			replica.local = servidor != principal
+			replica.preparar(partida.sala)
+			replica.actualizar(partida.sala, replica.decodificar(d.estado))
+			recibir({"op":"luces", "valor":d.luces})
+		"reloj":
+			if not replica.reproduciendo:
+				partida.tiempo = d.tiempo
+				partida.get_node("HUD/Panel").actualizar_reloj()
 		"cuenta":
 			var guardada := {"token":d.token, "nombre":d.nombre, "servidor":principal}
 			get_tree().set_meta("sesion_pool", guardada)
@@ -677,6 +774,9 @@ func recibir(d: Dictionary) -> void:
 			copiar_codigo(d.codigo)
 			ui.boton("Cancelar", menu)
 		"error":
+			if partida.red == null and (d.texto == "Este perfil ya está conectado." or (d.texto == "Ya hay una partida en curso con esta cuenta." and hasta_perfil == 0)):
+				reintentar_perfil()
+				return
 			if d.texto.begins_with("Sesión vencida"):
 				var id: String = perfil.get_value("datos", "activa", "")
 				var guardada: Dictionary = perfil.get_value("cuentas", id, {})
@@ -702,8 +802,10 @@ func recibir(d: Dictionary) -> void:
 				ui.texto("%d.  %s%s    ·    %d Elo" % [i+1, dato.nombre, " (vos)" if dato.yo else "", dato.elo])
 			ui.boton("Volver", menu)
 		"inicio":
+			pase = d.get("pase", "")
 			partida.asiento = d.asiento
 			partida.competitivo = d.competitivo
+			vista_final = false
 			partida.red = self
 			ui.modo = d.modo
 			ui.minutos = d.get("minutos", 3)
@@ -725,13 +827,33 @@ func recibir(d: Dictionary) -> void:
 				ui.luz_online.set_pressed_no_signal(d.valor)
 		"rechazo":
 			pendiente = false
+			replica.cancelar_anticipo()
+			if partida.permite_input_humano():
+				partida._control_camara(not partida.bola_en_mano)
+				partida.sala.cambiar_camara(partida.sala.camera_mesa if partida.bola_en_mano else partida.sala.camera)
 		"fin":
 			final_pendiente = d
 			if protocolo < 4 or not replica.reproduciendo:
 				final_pendiente = {}
 				aplicar_fin(d)
 
+func fijar_vista_final() -> void:
+	replica.cancelar_anticipo()
+	vista_final = true
+	pendiente = true
+	pose_rival = []
+	if is_instance_valid(palo):
+		palo.hide()
+	var sala = partida.sala
+	sala.cancelar_apuntado()
+	partida.guia.hide()
+	partida._control_camara(false)
+	sala.cambiar_camara(sala.camera_mesa, true)
+
 func aplicar_fin(d: Dictionary) -> void:
+	# También cubre servidores anteriores que solo avisan con fin.
+	if not vista_final:
+		fijar_vista_final()
 	replica.reproduciendo = false
 	cerrar()
 	if partida.competitivo:
@@ -845,11 +967,18 @@ func resultado() -> void:
 		partida.reiniciar_partida())
 
 func enviar(d: Dictionary) -> void:
-	ws.send_text(JSON.stringify(d))
+	if ws != null and ws.get_ready_state() == WebSocketPeer.STATE_OPEN:
+		ws.send_text(JSON.stringify(d))
 
 func golpear(dir: Vector3, fuerza: float, contacto: Vector3) -> void:
 	partida.sala.sonido_taco.volume_db = lerpf(-14, 0, clampf(fuerza / partida.sala.cue_max_force, 0, 1))
 	partida.sala.sonido_taco.play()
+	if partida.permite_input_humano() and not partida.bola_en_mano:
+		var sala = partida.sala
+		var datos: Dictionary = sala.datos_golpe(dir, fuerza, sala.ball.global_position + contacto)
+		partida._control_camara(false)
+		sala.mostrar_tiro()
+		replica.anticipar(sala, datos.impulso, latencia)
 	pendiente = true
 	enviar({"op":"tiro", "dir":[dir.x, dir.y, dir.z], "fuerza":fuerza, "contacto":[contacto.x, contacto.y, contacto.z]})
 
@@ -865,12 +994,34 @@ func fallo(motivo: String) -> void:
 		ui.limpiar("Online", motivo)
 		ui.boton("Volver", menu)
 
+# Mantener el socket vivo al cambiar de escena hasta que salga el abandono.
+static func despachar_salida(canal: WebSocketPeer, arbol: SceneTree) -> void:
+	canal.send_text(JSON.stringify({"op":"abandonar"}))
+	var fin := Time.get_ticks_msec() + 350
+	while canal.get_ready_state() == WebSocketPeer.STATE_OPEN and Time.get_ticks_msec() < fin:
+		canal.poll()
+		if canal.get_available_packet_count() > 0:
+			var dato = Estado.leer(canal.get_packet())
+			if dato is Dictionary and dato.get("op") == "fin":
+				break
+		await arbol.process_frame
+	canal.close(4001)
+
 func cerrar() -> void:
+	replica.cancelar_anticipo()
+	if not pase.is_empty() and not vista_final and recuperando == 0 and ws != null and ws.get_ready_state() == WebSocketPeer.STATE_OPEN:
+		despachar_salida(ws, get_tree())
+		ws = null
+	pase = ""
+	recuperando = 0
+	rival_ausente = false
+	saludo = {}
 	sala_privada = {}
 	solicitud = {}
 	reintento = 0
 	if ws != null:
-		ws.close()
+		if ws.get_ready_state() == WebSocketPeer.STATE_OPEN:
+			ws.close()
 		ws = null
 	conectado = false
 	pendiente = false
@@ -889,7 +1040,7 @@ var pose_rival := []
 var ultima_pose := []
 
 func espectador() -> bool:
-	return partida.red == self and not partida.terminada and partida.asiento != partida.reglas.turno
+	return partida.red == self and not vista_final and not partida.terminada and partida.asiento != partida.reglas.turno
 
 func _unhandled_input(event: InputEvent) -> void:
 	if not espectador() or get_tree().paused or not event is InputEventKey or not event.pressed or event.echo:
@@ -941,7 +1092,7 @@ func recibir_vista(datos: Array) -> void:
 		vista_espectador()
 
 func actualizar_vista(delta: float, ahora: int) -> void:
-	if protocolo < 3 or partida.terminada:
+	if protocolo < 3 or vista_final or partida.terminada:
 		return
 	var s = partida.sala
 	if espectador():

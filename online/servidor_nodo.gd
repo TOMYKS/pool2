@@ -122,15 +122,24 @@ func _process(_delta: float) -> void:
 		if not clientes.has(ws):
 			continue
 		var c: Dictionary = clientes[ws]
+		if c.has("hasta"):
+			if c.mesa == null or ahora >= c.hasta:
+				salir(c)
+				clientes.erase(ws)
+			continue
 		ws.poll()
 		if ws.get_ready_state() == WebSocketPeer.STATE_CLOSED or ahora - c.ultimo > 15000:
+			if c.mesa != null and c.has("pase") and (ws.get_ready_state() != WebSocketPeer.STATE_CLOSED or ws.get_close_code() != 4001):
+				c.hasta = ahora + 12000
+				enviar(c.mesa.jugadores[2 - c.asiento], {"op":"ausente", "valor":true})
+				continue
 			salir(c)
 			clientes.erase(ws)
 			continue
 		if ahora - c.ventana >= 1000:
 			c.paquetes = 0
 			c.ventana = ahora
-		while ws.get_available_packet_count() > 0:
+		while clientes.has(ws) and ws.get_available_packet_count() > 0:
 			var datos: PackedByteArray = ws.get_packet()
 			c.paquetes += 1
 			if c.paquetes > 30 or datos.size() > 2048 or not ws.was_string_packet():
@@ -140,25 +149,52 @@ func _process(_delta: float) -> void:
 			if mensaje is Dictionary and mensaje.get("op") is String:
 				c.ultimo = ahora
 				recibir(c, mensaje)
+				if mensaje.op == "recuperar":
+					break
 	for m in mesas.duplicate():
 		var p = m.sala.partida
 		if p.terminada:
 			finalizar(m)
-		elif ahora >= m.proximo or p.reglas.en_tiro != m.tirando:
+		elif ahora >= m.proximo or p.reglas.en_tiro != m.tirando or not p.impactos.is_empty():
 			var cambio: bool = p.reglas.en_tiro != m.tirando
 			m.tirando = p.reglas.en_tiro
 			# Mantener el ritmo de 30 Hz sin acumular deriva ni enviar ráfagas.
-			m.proximo = maxi(ahora + 1, m.proximo + 33) if m.tirando and not cambio else ahora + (33 if m.tirando else 500)
+			m.proximo = maxi(ahora + 1, m.proximo + 33) if m.tirando and not cambio and ahora >= m.proximo else ahora + (33 if m.tirando else 500)
+			# Entre tiros solo cambia el reloj. Una reposición fuerza un estado completo.
+			if not m.tirando and not cambio and m.has("anterior") and m.anterior.mano == p.bola_en_mano and ahora < m.refresco:
+				if p.modo == 2:
+					for jugador in m.jugadores:
+						if jugador.recuperable:
+							enviar(jugador, {"op":"reloj", "tiempo":p.tiempo})
+						else:
+							enviar(jugador, Estado.capturar(m.sala))
+				continue
+			m.refresco = ahora + 10000
 			var estado := Estado.capturar(m.sala)
 			estado.impactos = p.impactos
 			estado.ms = roundi(Engine.get_physics_frames() * 1000.0 / Engine.physics_ticks_per_second)
 			p.impactos = []
 			var reducido := Estado.comprimir(estado, m.get("anterior", {}))
-			var paquete := var_to_bytes(reducido)
-			m.anterior = estado.duplicate(true)
+			# capturar ya crea un diccionario de transformaciones independiente.
+			# Solo se aíslan las listas compartidas que las reglas modifican in situ.
+			if m.tirando:
+				estado.grupos = estado.grupos.duplicate()
+				estado.tiempo = estado.tiempo.duplicate()
+				estado.embocadas = estado.embocadas.duplicate()
+				m.anterior = estado
+			else:
+				m.anterior = {"mano":estado.mano, "tiro":false}
+			var binario := PackedByteArray()
+			var clasico := PackedByteArray()
 			for c in m.jugadores:
-				if c.compacto:
-					enviar_bytes(c, paquete)
+				if c.binario:
+					if binario.is_empty():
+						binario = Estado.empaquetar(reducido)
+					enviar_bytes(c, binario)
+				elif c.compacto:
+					if clasico.is_empty():
+						clasico = var_to_bytes(reducido)
+					enviar_bytes(c, clasico)
 				else:
 					enviar(c, estado)
 
@@ -166,7 +202,7 @@ func enviar(c: Dictionary, datos: Dictionary) -> void:
 	enviar_bytes(c, var_to_bytes(datos))
 
 func enviar_bytes(c: Dictionary, paquete: PackedByteArray) -> void:
-	if c.ws.get_ready_state() == WebSocketPeer.STATE_OPEN:
+	if not c.has("hasta") and c.ws.get_ready_state() == WebSocketPeer.STATE_OPEN:
 		if c.ws.get_current_outbound_buffered_amount() > 45000:
 			c.ws.close(1008)
 			return
@@ -191,7 +227,31 @@ func consultar(ruta: String, datos: Dictionary) -> Dictionary:
 		return {"error":"No se pudo consultar la base de datos. Volvé a intentar."}
 	return respuesta
 
+func recuperar(nuevo: Dictionary, pase: String) -> void:
+	for c in clientes.values():
+		if c.mesa == null or pase.is_empty() or c.get("pase") != pase:
+			continue
+		var m: Dictionary = c.mesa
+		clientes.erase(c.ws)
+		c.ws.close()
+		c.ws = nuevo.ws
+		clientes[c.ws] = c
+		c.ultimo = Time.get_ticks_msec()
+		c.erase("hasta")
+		var estado := Estado.capturar(m.sala)
+		estado.ms = roundi(Engine.get_physics_frames() * 1000.0 / Engine.physics_ticks_per_second)
+		enviar(c, {"op":"recuperada", "estado":estado, "luces":m.get("luces", true),
+			"ausente":m.jugadores[2 - c.asiento].has("hasta")})
+		enviar(m.jugadores[2 - c.asiento], {"op":"ausente", "valor":false})
+		m.erase("anterior")
+		m.proximo = 0
+		return
+	error(nuevo, "La partida ya terminó o venció el tiempo de reconexión.")
+
 func recibir(c: Dictionary, d: Dictionary) -> void:
+	if d.op == "recuperar" and c.perfil.is_empty() and not c.ocupado and d.get("pase") is String:
+		recuperar(c, d.pase)
+		return
 	if d.op == "estado_servidor":
 		var estado := resumen()
 		estado.erase("pid")
@@ -251,18 +311,23 @@ func recibir(c: Dictionary, d: Dictionary) -> void:
 				id = "guest-" + id
 				c.nombre += " (invitado)"
 		for otro in clientes.values():
-			if otro.perfil == id and otro.mesa == null and not otro.ocupado:
+			if otro.perfil == id and otro.mesa == null and not otro.get("guardando", false):
 				# Reemplazar sólo una sesión de menú del mismo titular.
 				salir(otro)
 				clientes.erase(otro.ws)
 				otro.ws.close()
 				continue
 			if otro.perfil == id:
-				error(c, "Este perfil ya está conectado.")
+				if otro.mesa == null or otro.has("hasta") or Time.get_ticks_msec() - otro.ultimo > 6000:
+					enviar(c, {"op":"ocupado"})
+				else:
+					error(c, "Ya hay una partida en curso con esta cuenta.")
 				return
 		c.perfil = id
 		c.compacto = d.get("compacto") == true
-		enviar(c, {"op":"listo", "version":5})
+		c.recuperable = d.get("recuperable") == true
+		c.binario = d.get("binario") == 1 and c.compacto
+		enviar(c, {"op":"listo", "version":7})
 		return
 	if not c.codigo.is_empty() and c.get("anfitrion", false):
 		if d.op == "ajustes":
@@ -416,7 +481,9 @@ func empezar(a: Dictionary, b: Dictionary, ranked: bool) -> void:
 		var c: Dictionary = jugadores[i]
 		c.mesa = m
 		c.asiento = i + 1
-		enviar(c, {"op":"inicio", "asiento":i + 1, "nombres":p.nombres, "modo":p.modo,
+		if c.recuperable:
+			c.pase = Crypto.new().generate_random_bytes(32).hex_encode()
+		enviar(c, {"op":"inicio", "pase":c.get("pase",""), "asiento":i + 1, "nombres":p.nombres, "modo":p.modo,
 			"minutos":a.get("minutos", 3), "competitivo":ranked, "estado":Estado.capturar(sala)})
 
 func vector(datos) -> Variant:
@@ -430,7 +497,12 @@ func vector(datos) -> Variant:
 func jugar(c: Dictionary, d: Dictionary) -> void:
 	var sala = c.mesa.sala
 	var p = sala.partida
+	if d.op == "abandonar":
+		c.erase("pase")
+		salir(c)
+		return
 	if d.op == "luces" and d.get("valor") is bool:
+		c.mesa.luces = d.valor
 		for participante in c.mesa.jugadores:
 			enviar(participante, {"op":"luces", "valor":d.valor})
 		return
@@ -503,9 +575,12 @@ func finalizar(m: Dictionary) -> void:
 	mesas.erase(m)
 	var final := Estado.capturar(m.sala)
 	final.tiro = false
+	final.terminada = true
 	final.ms = roundi(Engine.get_physics_frames() * 1000.0 / Engine.physics_ticks_per_second)
 	final.impactos = p.impactos
 	for c in m.jugadores:
+		# Ignorar poses en tránsito mientras los clientes reproducen el último tiro.
+		c.ocupado = true
 		enviar(c, final)
 	if not api.is_empty() and (gana.cuenta or pierde.cuenta):
 		var ganador: int = p.reglas.ganador
@@ -515,12 +590,13 @@ func finalizar(m: Dictionary) -> void:
 			"pierde":{"perfil":pierde.perfil, "nombre":pierde.nombre, "cuenta":pierde.cuenta}}
 		for c in m.jugadores:
 			c.mesa = null
-			c.ocupado = true
+			c.guardando = true
 		m.sala.get_parent().queue_free()
 		guardando += 1
 		var res := await consultar("/resultado", datos)
 		guardando -= 1
 		for c in m.jugadores:
+			c.guardando = false
 			var victoria: bool = c.asiento == ganador
 			enviar(c, {"op":"fin", "ganador":ganador, "texto":mensaje,
 				"elo":res.get("ganador" if victoria else "perdedor", 0),
