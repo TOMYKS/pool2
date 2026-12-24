@@ -27,6 +27,12 @@ export async function initialize() {
     ranked boolean NOT NULL, elo_delta integer, ended_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (match_id, player))`
   await sql`CREATE INDEX IF NOT EXISTS pool_history_player ON pool_match_history (player, ended_at DESC)`
+  await sql`CREATE TABLE IF NOT EXISTS pool_devices (
+    token_hash char(64) PRIMARY KEY, player char(64) REFERENCES pool_users(id) ON DELETE CASCADE,
+    expires timestamptz NOT NULL)`
+  await sql`INSERT INTO pool_devices SELECT session_hash,id,expires FROM pool_users
+    WHERE expires > now() AND session_hash IS NOT NULL ON CONFLICT DO NOTHING`
+  await sql`DELETE FROM pool_devices WHERE expires <= now()`
   // Identidades efímeras propias, antes de aceptar conexiones.
   const ids = []
   try {
@@ -40,6 +46,7 @@ export async function initialize() {
       ids.push(user)
       const login = await account({nombre, clave, crear:false})
       assert.ok(login.token && (await session(login)).perfil === user.perfil, 'ingreso')
+      assert.equal((await session(created)).perfil, user.perfil)
     }
     const points = await result({modo:0, gana:ids[0], pierde:ids[1]})
     assert.equal(points.delta,16)
@@ -49,6 +56,8 @@ export async function initialize() {
     await result({modo:1, gana:{...ids[1], cuenta:true}, pierde:{...ids[0], cuenta:true}, competitivo:false})
     assert.equal((await history({perfil:ids[0].perfil, modo:-1})).derrotas, 1)
     assert.equal((await history({perfil:ids[0].perfil, modo:2})).partidas, 0)
+    const {grupos} = await history({perfil:ids[0].perfil,todos:true})
+    assert.deepEqual(grupos.map(g=>g.partidas),[2,1,1,0])
     console.log('Registro, sesión y Elo verificados')
   } finally {
     for (const {perfil} of ids) {
@@ -95,6 +104,8 @@ export async function account({nombre, clave, crear}) {
       await sql`UPDATE pool_users SET session_hash = ${hash(token)}, expires = now()+interval '30 days'
         WHERE username = ${name}`
     }
+    await sql`INSERT INTO pool_devices SELECT ${hash(token)},id,now()+interval '90 days'
+      FROM pool_users WHERE username = ${name} ON CONFLICT DO NOTHING`
     attempts.delete(name)
     return {token, nombre:user?.nickname ?? nombre}
   } finally {
@@ -103,8 +114,11 @@ export async function account({nombre, clave, crear}) {
 }
 
 export async function session({token}) {
-  const [user] = await sql`SELECT id AS perfil, nickname AS nombre FROM pool_users
-    WHERE session_hash = ${hash(token)} AND expires > now()`
+  const [user] = await sql`SELECT u.id AS perfil, u.nickname AS nombre,
+    d.expires < now()+interval '80 days' AS renovar FROM pool_devices d JOIN pool_users u ON u.id=d.player
+    WHERE d.token_hash = ${hash(token)} AND d.expires > now()`
+  if (user?.renovar) await sql`UPDATE pool_devices SET expires=now()+interval '90 days'
+    WHERE token_hash=${hash(token)}`
   return user ?? {error:'Sesión vencida. Volvé a iniciar sesión.'}
 }
 
@@ -120,7 +134,31 @@ export async function ranking({modo, perfil}) {
 }
 
 // Serializar por jugador evita perder puntos si se solapan dos despliegues.
-export async function history({perfil, modo}) {
+export async function history({perfil, modo, todos}) {
+  if (todos) {
+    const rows = await sql`SELECT * FROM (
+      SELECT mode AS modo, opponent AS rival, won AS victoria, ranked AS competitiva,
+      elo_delta AS delta, ended_at AS fecha, row_number() OVER
+      (PARTITION BY mode ORDER BY ended_at DESC, match_id)::int AS fila,
+      count(*) OVER (PARTITION BY mode)::int AS partidas,
+      count(*) FILTER (WHERE won) OVER (PARTITION BY mode)::int AS victorias
+      FROM pool_match_history WHERE player=${perfil}
+    ) h WHERE fila<=20 ORDER BY fecha DESC, fila`
+    const grupos = Array.from({length:4},()=>({partidas:0,victorias:0,derrotas:0,lista:[]}))
+    for (const {fila,partidas,victorias,...row} of rows) {
+      const grupo = grupos[row.modo+1]
+      if (fila===1) {
+        for (const g of [grupos[0],grupo]) {
+          g.partidas+=partidas
+          g.victorias+=victorias
+          g.derrotas+=partidas-victorias
+        }
+      }
+      grupo.lista.push(row)
+      if (grupos[0].lista.length<20) grupos[0].lista.push(row)
+    }
+    return {grupos}
+  }
   const [stats] = await sql`SELECT count(*)::int AS partidas,
     count(*) FILTER (WHERE won)::int AS victorias,
     count(*) FILTER (WHERE NOT won)::int AS derrotas
