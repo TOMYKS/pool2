@@ -63,6 +63,7 @@ var _material_potencia: StandardMaterial3D
 @export_group("Transiciones de camara")
 @export_range(0.0, 3.0, 0.05) var camera_transition_seconds: float = 0.65
 var _vista_larga: Transform3D
+var _lado_mesa := 1.0
 var _camara_viaje: Camera3D
 var _destino_camara: Camera3D
 var _tween_camara: Tween
@@ -72,14 +73,19 @@ func camara_en_transicion() -> bool:
 	return _tween_camara != null and _tween_camara.is_running()
 
 
+func orientar_mesa(actual: Camera3D) -> void:
+	if actual != null and actual != camera_mesa and actual != cenital:
+		var atras: Vector3 = $Camaras.global_basis.inverse() * actual.global_basis.z
+		var lado := atras.z
+		if is_zero_approx(lado):
+			lado = $Camaras.to_local(actual.global_position).z
+		_lado_mesa = -1.0 if lado < 0.0 else 1.0
+	camera_mesa.transform = _vista_larga.rotated(Vector3.UP, PI) if _lado_mesa < 0.0 else _vista_larga
+	cenital.rotation = Vector3(-PI / 2, PI if _lado_mesa < 0.0 else 0.0, 0)
+	cenital.position.z = -cenital.size * 0.078 * _lado_mesa
+
+
 func mostrar_tiro() -> void:
-	# +Z es la espalda de la cámara. Solo desempatar por posición
-	# cuando la mirada es paralela a las dos bandas largas.
-	var atras: Vector3 = $Camaras.global_basis.inverse() * camera.global_basis.z
-	var lado: float = atras.z
-	if is_zero_approx(lado):
-		lado = $Camaras.to_local(camera.global_position).z
-	camera_mesa.transform = _vista_larga.rotated(Vector3.UP, PI) if lado < 0.0 else _vista_larga
 	cambiar_camara(camera_mesa)
 
 
@@ -89,6 +95,8 @@ func cambiar_camara(destino: Camera3D, corte := false) -> void:
 	if not corte and camara_en_transicion() and _destino_camara == destino:
 		return
 	var actual := get_viewport().get_camera_3d()
+	if destino == camera_mesa or destino == cenital:
+		orientar_mesa(actual)
 	if corte and camara_en_transicion():
 		_tween_camara.kill()
 	if actual == destino:
@@ -201,7 +209,7 @@ func _encuadrar() -> void:
 	camera_mesa.fov = rad_to_deg(2.0 * atan(maxf(tan(deg_to_rad(31.0)), 1.01 * tamano.y / maxf(tamano.x, 1.0))))
 	cenital.size = maxf(8.15, 11.2 * tamano.y / maxf(tamano.x, 1.0))
 	# Reservar la franja superior para el marcador, por debajo de las lámparas.
-	cenital.position = Vector3(0, 7.1, -cenital.size * 0.078)
+	cenital.position = Vector3(0, 7.1, -cenital.size * 0.078 * _lado_mesa)
 
 
 func alternar_cenital() -> void:
@@ -215,6 +223,7 @@ func alternar_cenital() -> void:
 	if cenital.current:
 		(camera_mesa if partida.bola_en_mano else camera).make_current()
 	else:
+		orientar_mesa(get_viewport().get_camera_3d())
 		cenital.make_current()
 
 
