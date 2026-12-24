@@ -18,6 +18,7 @@ var guia_activa := false
 var brillo := 1.0
 var volumen_musica := 1.0
 var volumen_efectos := 0.8
+var volumen_reacciones := 0.8
 var camara_menu: Camera3D
 var camara_anterior: Camera3D
 var tiempo_menu := 0.0
@@ -99,6 +100,7 @@ func _ready() -> void:
 		brillo = config.get_value("ajustes", "brillo", brillo)
 		volumen_musica = config.get_value("ajustes", "musica", config.get_value("ajustes", "volumen", volumen_musica))
 		volumen_efectos = config.get_value("ajustes", "efectos", config.get_value("ajustes", "volumen", 0.8))
+		volumen_reacciones = config.get_value("ajustes", "reacciones", volumen_efectos)
 		sensibilidad = config.get_value("ajustes", "sensibilidad", sensibilidad)
 	_preparar_audio()
 	visibility_changed.connect(func(): _cambiar_musica(visible))
@@ -561,6 +563,7 @@ func ajustes() -> void:
 	deslizador("Brillo", 0.5, 1.5, 0.05, brillo, func(v): brillo = v; _aplicar())
 	deslizador("Música", 0.0, 1.0, 0.05, volumen_musica / VOLUMEN_MUSICA_MAX, func(v): volumen_musica = v * VOLUMEN_MUSICA_MAX; _aplicar())
 	deslizador("Efectos de sonido", 0.0, 1.0, 0.05, volumen_efectos / VOLUMEN_EFECTOS_MAX, func(v): volumen_efectos = v * VOLUMEN_EFECTOS_MAX; _aplicar())
+	deslizador("Reacciones", 0.0, 1.0, 0.05, volumen_reacciones / VOLUMEN_EFECTOS_MAX, func(v): volumen_reacciones = v * VOLUMEN_EFECTOS_MAX; _aplicar())
 	boton("Volver", volver)
 
 func deslizador(nombre: String, minimo: float, maximo: float, paso: float, valor: float, accion: Callable) -> void:
@@ -600,6 +603,7 @@ func _aplicar() -> void:
 	AudioServer.set_bus_volume_linear(0, 1.0)
 	AudioServer.set_bus_volume_linear(AudioServer.get_bus_index("Musica"), volumen_musica)
 	AudioServer.set_bus_volume_linear(AudioServer.get_bus_index("Efectos"), volumen_efectos)
+	AudioServer.set_bus_volume_linear(AudioServer.get_bus_index("Reacciones"), volumen_reacciones)
 	partida.sala.get_node("Camaras/Pivot").mouse_sensitivity = sensibilidad
 	partida.sala.cue_mouse_travel = sensibilidad * 2.0
 	# Corrección visual global: oscurecer o aclarar sin alterar las luces.
@@ -609,6 +613,7 @@ func _aplicar() -> void:
 	config.set_value("ajustes", "brillo", brillo)
 	config.set_value("ajustes", "musica", volumen_musica)
 	config.set_value("ajustes", "efectos", volumen_efectos)
+	config.set_value("ajustes", "reacciones", volumen_reacciones)
 	config.set_value("ajustes", "sensibilidad", sensibilidad)
 	config.save("user://ajustes.cfg")
 
@@ -645,7 +650,7 @@ func _salir() -> void:
 
 
 func _preparar_audio() -> void:
-	for nombre in ["Musica", "Efectos"]:
+	for nombre in ["Musica", "Efectos", "Reacciones"]:
 		if AudioServer.get_bus_index(nombre) == -1:
 			AudioServer.add_bus()
 			var indice := AudioServer.bus_count - 1
@@ -687,6 +692,8 @@ func _enrutar_audio(nodo: Node) -> void:
 		nodo.add_to_group("audio_pool")
 		var es_musica := nodo.name in [&"MusicaFondo", &"MusicaMenu"]
 		nodo.bus = "Musica" if es_musica else "Efectos"
+		if nodo.name in [&"SonidoWin", &"SonidoFalta"]:
+			nodo.bus = "Reacciones"
 		if es_musica:
 			nodo.process_mode = Node.PROCESS_MODE_ALWAYS
 
