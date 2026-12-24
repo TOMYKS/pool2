@@ -156,7 +156,18 @@ func cambiar_camara(destino: Camera3D, corte := false) -> void:
 @export_group("Efecto de la blanca")
 @export var ball_radius: float = 0.14
 
+func _arrancar_lan() -> void:
+	get_tree().paused = false
+	var servidor_lan = load("res://online/servidor_nodo.gd").new()
+	get_tree().root.add_child(servidor_lan)
+	queue_free()
+
 func _ready() -> void:
+	# Los ejecutables release arrancan la escena principal: no dependen
+	# del argumento de editor --script para abrir el servidor LAN.
+	if not arbitro and "--lan-host" in OS.get_cmdline_user_args():
+		_arrancar_lan.call_deferred()
+		return
 	_vista_larga = camera_mesa.transform
 	cenital = Camera3D.new()
 	cenital.name = "Cenital"
