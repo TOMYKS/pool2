@@ -48,7 +48,9 @@ export async function initialize() {
       assert.ok(login.token && (await session(login)).perfil === user.perfil, 'ingreso')
       assert.equal((await session(created)).perfil, user.perfil)
     }
-    const points = await result({modo:0, gana:ids[0], pierde:ids[1]})
+    const match = {modo:0, gana:ids[0], pierde:ids[1], id:random()}
+    const [points, replay] = await Promise.all([result(match), result(match)])
+    assert.deepEqual(points, replay)
     assert.equal(points.delta,16)
     assert.equal((await ranking({modo:0, perfil:ids[0].perfil})).elo,1016)
     assert.equal((await ranking({modo:1, perfil:ids[0].perfil})).elo,1000)
@@ -184,6 +186,10 @@ export async function result({modo, gana, pierde, competitivo = true, id = rando
       const rows = await tx`SELECT player, elo FROM pool_ratings
         WHERE mode = ${modo} AND player IN (${gana.perfil}, ${pierde.perfil}) FOR UPDATE`
       const elo = player => rows.find(row => row.player === player.perfil).elo
+      // Los dos jugadores ya están bloqueados por la transacción.
+      const [previous] = await tx`SELECT elo_delta FROM pool_match_history
+        WHERE match_id = ${id} AND player = ${gana.perfil}`
+      if (previous) return {delta:previous.elo_delta, ganador:elo(gana), perdedor:elo(pierde)}
       delta = Math.max(1, Math.round(32 / (1 + 10 ** ((elo(gana) - elo(pierde)) / 400))))
       ganador = elo(gana) + delta
       perdedor = elo(pierde) - delta
