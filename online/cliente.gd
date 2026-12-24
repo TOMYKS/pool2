@@ -86,6 +86,16 @@ var replica := Estado.new()
 var balance := ""
 var archivo := "user://online.cfg"
 var token := ""
+var filtro := -1
+var reanudando := ""
+var final_pendiente := {}
+var lan_udp: PacketPeerUDP
+var lan_lista: VBoxContainer
+var lan_vistos := {}
+var lan_envio := 0
+var lan_fin := 0
+var lan_estado: Label
+
 @onready var ui = get_parent()
 @onready var partida = ui.partida
 
@@ -99,7 +109,11 @@ func _ready() -> void:
 			principal = url
 			seleccionado = url
 
-	seleccionado = get_tree().get_meta("servidor_pool", seleccionado)
+	seleccionado = principal
+	var activa: String = perfil.get_value("datos", "activa", "")
+	var guardada: Dictionary = perfil.get_value("cuentas", activa, {})
+	if not guardada.get("token", "").is_empty():
+		get_tree().set_meta("sesion_pool", guardada)
 
 func campo(pista: String, valor: String, largo: int) -> LineEdit:
 	var entrada := LineEdit.new()
@@ -126,7 +140,11 @@ func enlace(titulo: String, accion: Callable, padre: Control) -> Button:
 
 func menu() -> void:
 	cerrar()
-	servidor = seleccionado
+	cerrar_busqueda_lan()
+	if seleccionado != principal:
+		cerrar_anfitrion()
+	seleccionado = principal
+	servidor = principal
 	autenticado = servidor == principal and get_tree().has_meta("sesion_pool")
 	var alias_jugador: String = perfil.get_value("datos", "nombre", "")
 	if autenticado:
@@ -136,15 +154,14 @@ func menu() -> void:
 	ui.limpiar("Online")
 	var fila := HBoxContainer.new()
 	ui.contenido.add_child(fila)
-	var red := "Internet" if servidor == principal else ("Esta PC" if servidor == LOCAL else "Red local")
-	var cambiar := enlace("Servidor · " + red + "  ▾", servidores, fila)
-	cambiar.tooltip_text = servidor
+	var red := Label.new()
+	red.text = "Internet"
+	red.add_theme_font_size_override("font_size", 20)
+	fila.add_child(red)
 	var espacio := Control.new()
 	espacio.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	fila.add_child(espacio)
-	var perfil_boton := enlace(alias_jugador + "  ▾", editar_perfil, fila)
-	perfil_boton.clip_text = true
-	perfil_boton.custom_minimum_size.x = 136
+	var perfil_boton := enlace("Mi perfil  ▾", editar_perfil, fila)
 	perfil_boton.tooltip_text = alias_jugador
 	estado_menu(servidor)
 	var lista := OptionButton.new()
@@ -162,34 +179,58 @@ func menu() -> void:
 	rapido.add_theme_color_override("font_focus_color", Color("#272518"))
 	ui.boton("Competitiva", competitiva)
 	ui.boton("Jugar con amigos", privada)
+	var extras := HBoxContainer.new()
+	ui.contenido.add_child(extras)
+	var historial_boton := enlace("Historial y récord", mostrar_historial, extras)
+	historial_boton.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	historial_boton.add_theme_color_override("font_color", Color("#ffe6a3"))
+	var lan_boton := enlace("Red local (LAN)", red_local, extras)
+	lan_boton.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	enlace("Volver", ui.principal, ui.contenido)
 	rapido.grab_focus()
 
-func servidores() -> void:
-	ui.limpiar("Servidor", "Para jugar desde casas distintas, elijan Internet los dos. Esta PC busca el servidor en tu propia computadora.")
-	ui.boton("Internet", elegir.bind(principal))
-	ui.boton("Esta PC · servidor propio", elegir.bind(LOCAL))
-	ui.boton("Red local · misma red Wi-Fi o cable", red_local)
-	enlace("Volver", menu, ui.contenido)
-
-func elegir(url: String) -> void:
-	seleccionado = url
-	get_tree().set_meta("servidor_pool", url)
-	menu()
-
 func editar_perfil() -> void:
-	if autenticado:
-		ui.limpiar("Mi cuenta", get_tree().get_meta("sesion_pool").nombre)
-		ui.boton("Cerrar sesión", salir_cuenta)
-	else:
-		ui.limpiar("Mi perfil")
-		nombre = campo("Nombre para jugar", perfil.get_value("datos", "nombre", ""), 18)
+	ui.limpiar("Mi perfil", "Elegí una cuenta para guardar resultados y jugar en competitivo.")
+	var lista := OptionButton.new()
+	var claves := [""]
+	lista.add_item("Invitado")
+	if perfil.has_section("cuentas"):
+		for id in perfil.get_section_keys("cuentas"):
+			var guardada: Dictionary = perfil.get_value("cuentas", id)
+			claves.append(id)
+			lista.add_item(guardada.nombre)
+	var activo: String = perfil.get_value("datos", "activa", "")
+	lista.select(maxi(0, claves.find(activo)))
+	ui.contenido.add_child(lista)
+	lista.item_selected.connect(func(i): elegir_cuenta(claves[i]))
+	if not autenticado:
+		nombre = campo("Nombre de invitado", perfil.get_value("datos", "nombre", ""), 18)
 		nombre.text_submitted.connect(func(_valor): guardar_nombre())
 		ui.boton("Guardar nombre", guardar_nombre)
-		if servidor == principal:
-			ui.boton("Iniciar sesión", acceso)
-			enlace("Crear cuenta", acceso.bind(true), ui.contenido)
+	else:
+		ui.texto("Cuenta activa: " + get_tree().get_meta("sesion_pool").nombre)
+		enlace("Cerrar sesión de esta cuenta", salir_cuenta, ui.contenido)
+	ui.boton("Iniciar sesión en otra cuenta", acceso)
+	enlace("Crear cuenta", acceso.bind(true), ui.contenido)
 	enlace("Volver", menu, ui.contenido)
+
+func elegir_cuenta(id: String) -> void:
+	get_tree().remove_meta("sesion_pool")
+	perfil.set_value("datos", "activa", "")
+	perfil.save(archivo)
+	autenticado = false
+	if id.is_empty():
+		editar_perfil()
+		return
+	var guardada: Dictionary = perfil.get_value("cuentas", id, {})
+	var llave: String = guardada.get("token", "")
+	if llave.is_empty():
+		perfil.set_value("datos", "usuario", guardada.nombre)
+		acceso()
+		return
+	reanudando = id
+	servidor = principal
+	conectar({"op":"reanudar", "token":llave})
 
 func guardar_nombre() -> void:
 	perfil.set_value("datos", "nombre", nombre.text.strip_edges())
@@ -214,7 +255,7 @@ func acceso(crear := false) -> void:
 	ui.limpiar(titulo)
 	nombre = campo("Usuario", perfil.get_value("datos", "usuario", ""), 18)
 	if crear:
-		ui.texto("Usuario de 3 a 18 letras sin tildes, números o guion bajo.")
+		ui.texto("Usuario: 3 a 18 letras sin tildes, números o guion bajo. La contraseña no tiene mínimo.")
 	var fila := HBoxContainer.new()
 	ui.contenido.add_child(fila)
 	clave_usuario = campo("Contraseña", "", 96)
@@ -258,41 +299,119 @@ func alternar_clave(visible_clave: bool) -> void:
 	clave_usuario.caret_column = posicion
 
 func salir_cuenta() -> void:
-	get_tree().remove_meta("sesion_pool")
-	token = ""
-	menu()
+	var id: String = perfil.get_value("datos", "activa", "")
+	if not id.is_empty():
+		var guardada: Dictionary = perfil.get_value("cuentas", id, {})
+		guardada.token = ""
+		perfil.set_value("cuentas", id, guardada)
+	elegir_cuenta("")
 
 func cuenta(crear: bool) -> void:
 	var usuario := nombre.text.strip_edges()
-	if usuario.length() < 3 or clave_usuario.text.is_empty():
-		aviso.text = "Ingresá al menos 3 caracteres de usuario." if usuario.length() < 3 else "Ingresá tu contraseña."
+	if usuario.length() < 3:
+		aviso.text = "Ingresá al menos 3 caracteres de usuario."
 		aviso.show()
 		return
 	servidor = principal
+	reanudando = ""
 	conectar({"op":"cuenta", "nombre":usuario, "clave":clave_usuario.text, "crear":crear})
 
 func red_local() -> void:
-	ui.limpiar("Red local", "Los puntos de esta red quedan separados del ranking online.")
+	cerrar()
+	cerrar_busqueda_lan()
+	cerrar_anfitrion()
+	seleccionado = LOCAL
+	servidor = LOCAL
+	autenticado = false
+	ui.limpiar("Red local", "Jugá con alguien conectado a la misma red Wi-Fi o por cable. No usa el servidor de Internet ni cuenta para tu ranking.")
 	nombre = campo("Tu nombre", perfil.get_value("datos", "nombre", ""), 18)
-	destino = campo("ws://IP:9080", perfil.get_value("datos", "lan", LOCAL), 160)
-	estado_menu(destino.text)
-	destino.text_changed.connect(observar)
-	ui.boton("Usar este servidor", opciones)
-	ui.boton("Alojar en esta PC", alojar_menu)
-	ui.boton("Volver", menu)
+	ui.boton("Crear sala LAN", func():
+		guardar_alias_lan()
+		alojar())
+	ui.boton("Buscar salas LAN", buscar_lan)
+	enlace("Ingresar IP y código", lan_manual, ui.contenido)
+	enlace("Volver", menu, ui.contenido)
 
-func alojar_menu() -> void:
-	perfil.set_value("datos", "nombre", nombre.text)
-	ui.limpiar("Servidor local", "El servidor acepta conexiones en el puerto 9080 mientras el juego esté abierto. Compartí con tu amigo la dirección de tu red y después el código de la sala.")
-	for ip in IP.get_local_addresses():
-		if ip.is_valid_ip_address() and "." in ip and not ip.begins_with("127.") and not ip.begins_with("169.254.") and ":" not in ip:
-			ui.texto("ws://%s:9080" % ip)
-	if anfitrion_activo():
-		ui.boton("Usar este servidor", usar_local)
-		ui.boton("Cerrar servidor", detener)
-	else:
-		ui.boton("Iniciar servidor", alojar)
-	ui.boton("Volver", menu)
+func guardar_alias_lan() -> void:
+	if is_instance_valid(nombre):
+		perfil.set_value("datos", "nombre", nombre.text.strip_edges())
+		perfil.save(archivo)
+
+func buscar_lan() -> void:
+	guardar_alias_lan()
+	cerrar_busqueda_lan()
+	ui.limpiar("Buscar salas LAN", "Pedile a tu amigo que cree una sala LAN desde su juego.")
+	lan_estado = Label.new()
+	lan_estado.text = "Buscando en tu red..."
+	ui.contenido.add_child(lan_estado)
+	lan_lista = VBoxContainer.new()
+	ui.contenido.add_child(lan_lista)
+	enlace("Volver a buscar", buscar_lan, ui.contenido)
+	enlace("Ingresar IP y código", lan_manual, ui.contenido)
+	enlace("Volver", red_local, ui.contenido)
+	lan_udp = PacketPeerUDP.new()
+	if lan_udp.bind(0, "0.0.0.0") != OK:
+		lan_estado.text = "No se pudo buscar. Probá ingresar la IP."
+		cerrar_busqueda_lan()
+		return
+	lan_udp.set_broadcast_enabled(true)
+	lan_fin = Time.get_ticks_msec() + 6000
+	lan_envio = 0
+
+func consultar_lan() -> void:
+	if lan_udp == null:
+		return
+	if not is_instance_valid(lan_lista) or not lan_lista.is_visible_in_tree():
+		cerrar_busqueda_lan()
+		return
+	var ahora := Time.get_ticks_msec()
+	if ahora >= lan_fin:
+		lan_estado.text = "Elegí una sala." if not lan_vistos.is_empty() else "No se encontraron salas. Verificá la red o ingresá la IP."
+		cerrar_busqueda_lan()
+		return
+	if ahora >= lan_envio:
+		lan_udp.set_dest_address("255.255.255.255", 9081)
+		lan_udp.put_packet("SIMPLY_POOL_LAN_1".to_utf8_buffer())
+		lan_envio = ahora + 800
+	for i in mini(16, lan_udp.get_available_packet_count()):
+		var d = JSON.parse_string(lan_udp.get_packet().get_string_from_utf8())
+		var ip := lan_udp.get_packet_ip()
+		if not d is Dictionary or d.get("juego") != "SIMPLY_POOL_LAN_1" or not d.get("codigo") is String or d.codigo.length() != 6 or not d.codigo.is_valid_hex_number() or not d.get("nombre") is String or d.get("puerto") != 9080:
+			continue
+		var id: String = ip + d.codigo
+		if lan_vistos.has(id):
+			continue
+		lan_vistos[id] = true
+		var b := Button.new()
+		b.text = "Unirme a " + d.nombre.left(30)
+		b.custom_minimum_size.y = 48
+		b.pressed.connect(unir_lan.bind(ip, d.codigo))
+		lan_lista.add_child(b)
+		lan_estado.text = "Salas disponibles"
+
+func cerrar_busqueda_lan() -> void:
+	if lan_udp != null:
+		lan_udp.close()
+		lan_udp = null
+	lan_vistos.clear()
+
+func lan_manual() -> void:
+	guardar_alias_lan()
+	cerrar_busqueda_lan()
+	ui.limpiar("Unirme por IP", "Usá la IP local y el código que aparecen en la sala de tu amigo.")
+	destino = campo("IP local (ej. 192.168.1.10)", "", 45)
+	codigo = campo("Código de 6 caracteres", "", 6)
+	ui.boton("Unirme", func(): unir_lan(destino.text.strip_edges(), codigo.text.strip_edges().to_upper()))
+	enlace("Volver", red_local, ui.contenido)
+
+func unir_lan(ip: String, sala_codigo: String) -> void:
+	if not ip.is_valid_ip_address() or ":" in ip or sala_codigo.length() != 6:
+		return
+	cerrar_busqueda_lan()
+	seleccionado = "ws://" + ip + ":9080"
+	servidor = seleccionado
+	autenticado = false
+	buscar("unir", sala_codigo)
 
 func anfitrion_activo() -> bool:
 	if not get_tree().has_meta("control_servidor"):
@@ -302,6 +421,9 @@ func anfitrion_activo() -> bool:
 	return control.get_status() == StreamPeerTCP.STATUS_CONNECTED
 
 func alojar() -> void:
+	if anfitrion_activo():
+		usar_local()
+		return
 	# El canal de control local sigue vivo al cambiar de escena. Se cierra
 	# al terminar el juego, incluso si la ventana se cierra inesperadamente.
 	var control := TCPServer.new()
@@ -311,7 +433,7 @@ func alojar() -> void:
 	var args := PackedStringArray(["--headless"])
 	if OS.has_feature("editor"):
 		args.append_array(["--path", ProjectSettings.globalize_path("res://").trim_suffix("/")])
-	args.append_array(["--script", "res://online/servidor.gd", "--", "--control=" + str(control.get_local_port())])
+	args.append_array(["--script", "res://online/servidor.gd", "--", "--control=" + str(control.get_local_port()), "--lan", "--datos=user://ranking_lan.cfg"])
 	var pid := OS.create_process(OS.get_executable_path(), args)
 	if pid <= 0:
 		fallo("No se pudo abrir el servidor.")
@@ -326,29 +448,16 @@ func alojar() -> void:
 			return
 	fallo("No se pudo iniciar. Revisá si el puerto 9080 ya está en uso.")
 
-func detener() -> void:
+func cerrar_anfitrion() -> void:
 	if anfitrion_activo():
 		get_tree().get_meta("control_servidor").disconnect_from_host()
 	get_tree().remove_meta("control_servidor")
-	menu()
 
 func usar_local() -> void:
-	elegir(LOCAL)
-
-func opciones() -> void:
-	var url := destino.text.strip_edges().trim_suffix("/")
-	if url.is_empty():
-		destino.grab_focus()
-		return
-	if not url.contains("://"):
-		url = "ws://" + url + ("" if ":" in url else ":9080")
-	if not (url.begins_with("ws://") or url.begins_with("wss://")):
-		destino.grab_focus()
-		return
-	perfil.set_value("datos", "nombre", nombre.text.strip_edges())
-	perfil.set_value("datos", "lan", url)
-	perfil.save(archivo)
-	elegir(url)
+	seleccionado = LOCAL
+	servidor = LOCAL
+	autenticado = false
+	buscar("crear")
 
 func preparar_identidad() -> void:
 	var clave := servidor.sha256_text()
@@ -386,12 +495,18 @@ func lobby(d: Dictionary) -> void:
 	modo = d.modo
 	minutos = d.minutos
 	poderes = d.poderes
-	ui.limpiar("Sala " + d.codigo)
+	ui.limpiar("Sala privada" if servidor == principal else "Sala LAN")
+	copiar_codigo(d.codigo)
 	if d.host:
+		if servidor == LOCAL:
+			var ips := []
+			for ip in IP.get_local_addresses():
+				if "." in ip and not ip.begins_with("127.") and not ip.begins_with("169.254."):
+					ips.append(ip)
+			ui.texto("IP local: " + " / ".join(ips))
 		rival = Label.new()
 		rival.text = "Esperando a tu amigo…" if d.rival.is_empty() else "Rival · " + d.rival
 		ui.contenido.add_child(rival)
-		ui.boton("Copiar código", func(): DisplayServer.clipboard_set(d.codigo))
 		var lista := OptionButton.new()
 		for i in 3:
 			lista.add_item(partida.MODOS[i])
@@ -433,18 +548,26 @@ func lobby(d: Dictionary) -> void:
 		ui.texto("Esperando a que el anfitrión inicie la partida…")
 	enlace("Salir de la sala", menu, ui.contenido)
 
+func copiar_codigo(valor: String) -> void:
+	ui.boton("Copiar código · " + valor, func(): DisplayServer.clipboard_set(valor))
+	var b: Button = ui.contenido.get_child(-1)
+	b.add_theme_font_override("font", ThemeDB.fallback_font)
+	b.add_theme_font_size_override("font_size", 22)
+
 func ajustar_sala() -> void:
 	comenzar.disabled = sala_privada.rival.is_empty() or (modo == 1 and poderes.is_empty())
 	if modo != 1 or not poderes.is_empty():
 		enviar({"op":"ajustes", "modo":modo, "minutos":minutos, "poderes":poderes if modo == 1 else range(8)})
 
-func buscar(accion: String) -> void:
+func buscar(accion: String, sala_codigo := "") -> void:
 	preparar_identidad()
 	opcion = {"op":accion, "modo":modo, "lobby":true}
 	if accion == "unir":
-		opcion.codigo = codigo.text.strip_edges().to_upper()
+		opcion.codigo = sala_codigo if not sala_codigo.is_empty() else codigo.text.strip_edges().to_upper()
 		if opcion.codigo.length() != 6:
 			return
+	if accion == "historial":
+		opcion.filtro = filtro
 	var alias_jugador: String = perfil.get_value("datos", "nombre", "")
 	if autenticado:
 		alias_jugador = get_tree().get_meta("sesion_pool").nombre
@@ -466,6 +589,13 @@ func abrir_socket() -> void:
 
 func _process(delta: float) -> void:
 	consultar_estado()
+	consultar_lan()
+	if partida.red != null:
+		replica.interpolar(delta)
+		if not final_pendiente.is_empty() and not replica.reproduciendo:
+			var fin := final_pendiente
+			final_pendiente = {}
+			aplicar_fin(fin)
 	if ws == null:
 		return
 	var ahora := Time.get_ticks_msec()
@@ -489,8 +619,9 @@ func _process(delta: float) -> void:
 				limite = ahora + 15000
 				recibir(mensaje)
 		if partida.red != null:
-			replica.interpolar(delta)
 			actualizar_vista(delta, ahora)
+	if not final_pendiente.is_empty():
+		return
 	if ws != null and ws.get_ready_state() == WebSocketPeer.STATE_CLOSED and not conectado and servidor == principal and ahora < limite:
 		reintento = ahora + 3000
 	elif ws != null and (ws.get_ready_state() == WebSocketPeer.STATE_CLOSED or ahora > limite):
@@ -499,7 +630,11 @@ func _process(delta: float) -> void:
 func recibir(d: Dictionary) -> void:
 	match d.op:
 		"cuenta":
-			get_tree().set_meta("sesion_pool", {"token":d.token, "nombre":d.nombre})
+			var guardada := {"token":d.token, "nombre":d.nombre}
+			get_tree().set_meta("sesion_pool", guardada)
+			perfil.set_value("cuentas", d.nombre.to_lower(), guardada)
+			perfil.set_value("datos", "activa", d.nombre.to_lower())
+			reanudando = ""
 			perfil.set_value("datos", "usuario", d.nombre)
 			perfil.save(archivo)
 			menu()
@@ -512,13 +647,24 @@ func recibir(d: Dictionary) -> void:
 		"lobby":
 			lobby(d)
 		"sala":
-			ui.limpiar("Sala " + d.codigo, "%s  ·  Esperando a tu amigo en el mismo servidor." % partida.MODOS[modo])
-			ui.boton("Copiar código", func(): DisplayServer.clipboard_set(d.codigo))
+			ui.limpiar("Sala privada", "%s  ·  Esperando a tu amigo en el mismo servidor." % partida.MODOS[modo])
+			copiar_codigo(d.codigo)
 			ui.boton("Cancelar", menu)
 		"error":
-			if autenticado and d.texto.begins_with("Sesión vencida"):
+			if d.texto.begins_with("Sesión vencida"):
+				var id: String = reanudando if not reanudando.is_empty() else perfil.get_value("datos", "activa", "")
+				var guardada: Dictionary = perfil.get_value("cuentas", id, {})
+				if not guardada.is_empty():
+					guardada.token = ""
+					perfil.set_value("cuentas", id, guardada)
+				perfil.set_value("datos", "activa", "")
+				perfil.save(archivo)
 				get_tree().remove_meta("sesion_pool")
+				reanudando = ""
 			fallo(d.texto)
+		"historial":
+			cerrar()
+			pantalla_historial(d)
 		"ranking":
 			cerrar()
 			var detalle := "%d Elo  ·  %s" % [d.elo, "Puesto %d" % d.puesto if d.puesto else "Sin clasificar"]
@@ -552,12 +698,63 @@ func recibir(d: Dictionary) -> void:
 		"rechazo":
 			pendiente = false
 		"fin":
-			cerrar()
-			if partida.competitivo:
-				balance = "%d Elo  (%+d)" % [d.elo, d.delta]
-				if not d.guardado:
-					balance = "No se pudo confirmar el cambio de Elo."
-			partida.terminar(d.ganador, d.texto)
+			final_pendiente = d
+			if protocolo < 4 or not replica.reproduciendo:
+				final_pendiente = {}
+				aplicar_fin(d)
+
+func aplicar_fin(d: Dictionary) -> void:
+	replica.reproduciendo = false
+	cerrar()
+	if partida.competitivo:
+		balance = "%d Elo  (%+d)" % [d.elo, d.delta]
+		if not d.guardado:
+			balance = "No se pudo confirmar el cambio de Elo."
+	elif autenticado and not d.guardado:
+		balance = "No se pudo guardar la partida en el historial."
+	partida.terminar(d.ganador, d.texto)
+
+func mostrar_historial() -> void:
+	if not autenticado:
+		ui.limpiar("Historial", "Iniciá sesión para guardar tus partidas y consultar tu récord.")
+		ui.boton("Iniciar sesión", acceso)
+		enlace("Crear cuenta", acceso.bind(true), ui.contenido)
+		enlace("Volver", menu, ui.contenido)
+		return
+	buscar("historial")
+
+func pantalla_historial(d: Dictionary) -> void:
+	ui.limpiar("Historial", get_tree().get_meta("sesion_pool").nombre)
+	var lista := OptionButton.new()
+	lista.add_item("Todos los modos")
+	for i in 3:
+		lista.add_item(partida.MODOS[i])
+	lista.select(filtro + 1)
+	lista.item_selected.connect(func(i):
+		filtro = i - 1
+		mostrar_historial())
+	ui.contenido.add_child(lista)
+	var porcentaje := roundi(100.0 * d.victorias / maxi(1, int(d.partidas)))
+	ui.texto("%d victorias  ·  %d derrotas  ·  %d%% de victorias" % [d.victorias, d.derrotas, porcentaje])
+	var scroll := ScrollContainer.new()
+	scroll.custom_minimum_size.y = 230
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	ui.contenido.add_child(scroll)
+	var filas := VBoxContainer.new()
+	filas.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.add_child(filas)
+	for item in d.lista:
+		var fila := Label.new()
+		var cambio := "  ·  %+d Elo" % item.delta if item.competitiva and item.delta != null else ""
+		fila.text = "%s · %s
+%s · %s%s  ·  %s" % ["Victoria" if item.victoria else "Derrota", item.rival, partida.MODOS[int(item.modo)], "Competitiva" if item.competitiva else "Casual", cambio, str(item.fecha).left(10)]
+		fila.add_theme_font_size_override("font_size", 17)
+		fila.add_theme_color_override("font_color", Color("#66efcb") if item.victoria else Color("#ff9eaf"))
+		fila.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		filas.add_child(fila)
+	if d.lista.is_empty():
+		ui.texto("Todavía no hay partidas registradas en este modo.")
+	enlace("Volver", menu, ui.contenido)
 
 func resultado() -> void:
 	var titulo := "Conexión perdida"
@@ -603,6 +800,8 @@ func cerrar() -> void:
 
 func _exit_tree() -> void:
 	cerrar()
+	cerrar_busqueda_lan()
+	cerrar_anfitrion()
 
 var protocolo := 2
 var siguiente := 0

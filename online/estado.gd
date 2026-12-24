@@ -12,6 +12,38 @@ var cola := []
 var duracion := 0.033
 var reloj := 0
 var espera := 0.0
+var reproduciendo := false
+var sala_reproducida
+var cuadro := {}
+var llegada := 0
+var ultimo_ms := 0
+var jitter := 0.0
+var objetivo := 0.12
+
+# Separar el tiempo de red del tiempo de render: los eventos y la física
+# se presentan juntos en una línea de tiempo ligeramente retrasada.
+func actualizar(sala, d: Dictionary) -> void:
+	if not reproduciendo and not d.tiro:
+		_aplicar_estado(sala, d)
+		return
+	var ahora := Time.get_ticks_msec()
+	var ms: int = d.get("ms", ultimo_ms + 33)
+	if reproduciendo and ultimo_ms > 0 and d.tiro:
+		var variacion := absf(float((ahora - llegada) - (ms - ultimo_ms)))
+		jitter = lerpf(jitter, variacion, 0.1)
+		objetivo = clampf(0.105 + jitter * 0.0025, 0.105, 0.25)
+	llegada = ahora
+	ultimo_ms = ms
+	if not reproduciendo:
+		reproduciendo = true
+		sala_reproducida = sala
+		reloj = ms - 33
+		progreso = 1.0
+		espera = objetivo
+		# Bloquear controles y comenzar la transición en cuanto el tiro llega.
+		_aplicar_estado(sala, d, false)
+	cola.append(d)
+
 
 static func capturar(sala) -> Dictionary:
 	var p = sala.partida
@@ -52,7 +84,7 @@ func preparar(sala) -> void:
 					mallas[n] = [hijo, hijo.mesh]
 					break
 
-func actualizar(sala, d: Dictionary) -> void:
+func _aplicar_estado(sala, d: Dictionary, mover := true) -> void:
 	var p = sala.partida
 	var r = p.reglas
 	var inicio := anterior.is_empty()
@@ -96,18 +128,10 @@ func actualizar(sala, d: Dictionary) -> void:
 		p._actualizar_hud()
 	elif p.modo == 2:
 		p.get_node("HUD/Panel").actualizar_reloj()
-	if d.tiro:
-		if inicio or cambio:
-			espera = 0.055
-			reloj = 0
-		cola.append(d)
-		if cola.size() > 5:
-			cola.pop_front()
-	else:
-		cola.clear()
-		progreso = 1.0
+	if mover:
 		for n in d.bolas:
-			cuerpos[n].global_transform = d.bolas[n]
+			if cuerpos.has(n):
+				cuerpos[n].global_transform = d.bolas[n]
 	if cambio:
 		p.guia.hide()
 		p._control_camara(not d.tiro and not d.mano)
@@ -120,36 +144,54 @@ func actualizar(sala, d: Dictionary) -> void:
 			p.sonido_falta.play()
 
 func interpolar(delta: float) -> void:
+	if not reproduciendo:
+		return
 	if espera > 0.0:
 		espera -= delta
 		return
-	var tiempo := delta * (1.15 if cola.size() > 3 else 1.0)
+	var disponible := float(ultimo_ms - reloj) / 1000.0 + (1.0 - progreso) * duracion
+	var ritmo := clampf(1.0 + (disponible - objetivo) * 0.8, 0.88, 1.15)
+	# Si la red se queda sin cuadros, esperar a recuperar el colchón.
+	if progreso >= 1.0 and cola.is_empty():
+		espera = objetivo * 0.65
+		return
+	var tiempo := delta * ritmo
 	while tiempo > 0.0:
 		if progreso >= 1.0:
 			if cola.is_empty():
 				return
-			var d: Dictionary = cola.pop_front()
-			var ms: int = d.get("ms", reloj + 33)
-			duracion = clampf((ms - reloj) / 1000.0, 0.016, 0.065) if reloj else 0.033
+			cuadro = cola.pop_front()
+			var ms: int = cuadro.get("ms", reloj + 33)
+			duracion = clampf((ms - reloj) / 1000.0, 0.008, 0.25)
 			reloj = ms
 			progreso = 0.0
-			destinos = d.bolas
+			destinos = cuadro.bolas
 			origenes.clear()
 			for n in destinos:
 				if cuerpos.has(n):
 					origenes[n] = cuerpos[n].global_transform
-			for golpe in d.get("impactos", []):
-				if cuerpos.has(golpe[0]):
-					var audio = cuerpos[golpe[0]].get_node_or_null("SonidoChoqueBlanca" if golpe[1] else "SonidoChoque")
-					if audio:
-						audio.volume_db = lerpf(-15, 3, clampf(golpe[2]/20.0, 0, 1))
-						audio.play()
 		var restante := (1.0 - progreso) * duracion
-		progreso = 1.0 if tiempo >= restante else progreso + tiempo / duracion
-		tiempo -= restante
+		var paso := minf(tiempo, restante)
+		progreso = minf(1.0, progreso + paso / duracion)
+		tiempo -= paso
 		for n in origenes:
 			if cuerpos.has(n):
 				cuerpos[n].global_transform = origenes[n].interpolate_with(destinos[n], progreso)
+		if progreso >= 0.99999:
+			progreso = 1.0
+			for golpe in cuadro.get("impactos", []):
+				if cuerpos.has(golpe[0]):
+					var sonido = cuerpos[golpe[0]].get_node_or_null("SonidoChoqueBlanca" if golpe[1] else "SonidoChoque")
+					if sonido:
+						sonido.volume_db = lerpf(-15, 3, clampf(golpe[2]/20.0, 0, 1))
+						sonido.play()
+			_aplicar_estado(sala_reproducida, cuadro)
+			if not cuadro.tiro:
+				reproduciendo = false
+				for d in cola:
+					_aplicar_estado(sala_reproducida, d)
+				cola.clear()
+				return
 
 func poderes(s, d: Dictionary) -> void:
 	if d.activador == null:

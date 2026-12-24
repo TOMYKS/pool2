@@ -21,9 +21,17 @@ var puerto_control := 0
 var puerto := 9080
 var ip := "*"
 var api := ""
+var lan := false
+var descubrimiento := PacketPeerUDP.new()
+const LAN_PUERTO := 9081
+const LAN_DISCRETO := "SIMPLY_POOL_LAN_1"
+
 
 func _initialize() -> void:
 	for arg in OS.get_cmdline_user_args():
+		if arg == "--lan":
+			lan = true
+			max_mesas = 1
 		if arg == "--panel":
 			panel = true
 		if arg.begins_with("--api="):
@@ -51,6 +59,8 @@ func _initialize() -> void:
 	if puerto_control > 0 and control.connect_to_host("127.0.0.1", puerto_control) != OK:
 		quit(1)
 		return
+	if lan and descubrimiento.bind(LAN_PUERTO, "0.0.0.0") != OK:
+		push_warning("LAN: descubrimiento no disponible; se puede ingresar la IP.")
 	Engine.max_fps = 60
 	print("Simply Pool en ", ip, " puerto ", puerto)
 
@@ -79,6 +89,16 @@ func actualizar_panel() -> void:
 
 func _process(_delta: float) -> bool:
 	var ahora := Time.get_ticks_msec()
+	if lan and descubrimiento.is_bound():
+		for i in mini(8, descubrimiento.get_available_packet_count()):
+			if descubrimiento.get_packet().get_string_from_utf8() != LAN_DISCRETO:
+				continue
+			var destino_ip := descubrimiento.get_packet_ip()
+			var destino_puerto := descubrimiento.get_packet_port()
+			for host in privados.values():
+				if host.get("anfitrion", false) and not clientes.has(host.invitado):
+					descubrimiento.set_dest_address(destino_ip, destino_puerto)
+					descubrimiento.put_packet(JSON.stringify({"juego":LAN_DISCRETO, "codigo":host.codigo, "nombre":host.nombre, "puerto":puerto}).to_utf8_buffer())
 	if puerto_control > 0:
 		control.poll()
 		if control.get_status() not in [StreamPeerTCP.STATUS_CONNECTED, StreamPeerTCP.STATUS_CONNECTING]:
@@ -111,7 +131,7 @@ func _process(_delta: float) -> bool:
 		while ws.get_available_packet_count() > 0:
 			var datos: PackedByteArray = ws.get_packet()
 			c.paquetes += 1
-			if c.paquetes > 30 or datos.size() > 1024 or not ws.was_string_packet():
+			if c.paquetes > 30 or datos.size() > 2048 or not ws.was_string_packet():
 				ws.close(1008)
 				break
 			var mensaje = JSON.parse_string(datos.get_string_from_utf8())
@@ -123,8 +143,10 @@ func _process(_delta: float) -> bool:
 		if p.terminada:
 			finalizar(m)
 		elif ahora >= m.proximo or p.reglas.en_tiro != m.tirando:
+			var cambio: bool = p.reglas.en_tiro != m.tirando
 			m.tirando = p.reglas.en_tiro
-			m.proximo = ahora + (32 if m.tirando else 500)
+			# Mantener el ritmo de 30 Hz sin acumular deriva ni enviar ráfagas.
+			m.proximo = maxi(ahora + 1, m.proximo + 33) if m.tirando and not cambio else ahora + (33 if m.tirando else 500)
 			var estado := Estado.capturar(m.sala)
 			estado.impactos = p.impactos
 			estado.ms = ahora
@@ -175,6 +197,17 @@ func recibir(c: Dictionary, d: Dictionary) -> void:
 		jugar(c, d)
 		return
 	if c.perfil.is_empty():
+		if d.op == "reanudar" and not api.is_empty():
+			if not d.get("token") is String or d.token.length() != 64 or not d.token.is_valid_hex_number():
+				error(c, "Sesión vencida. Volvé a iniciar sesión.")
+				return
+			c.ocupado = true
+			var sesion := await consultar("/sesion", {"token":d.token})
+			if sesion.has("error"):
+				error(c, sesion.error)
+			else:
+				enviar(c, {"op":"cuenta", "token":d.token, "nombre":sesion.nombre})
+			return
 		if d.op == "cuenta" and not api.is_empty():
 			c.ocupado = true
 			var cuenta := await consultar("/cuenta", d)
@@ -218,7 +251,7 @@ func recibir(c: Dictionary, d: Dictionary) -> void:
 				error(c, "Este perfil ya está conectado.")
 				return
 		c.perfil = id
-		enviar(c, {"op":"listo", "version":3})
+		enviar(c, {"op":"listo", "version":4})
 		return
 	if not c.codigo.is_empty() and c.get("anfitrion", false):
 		if d.op == "ajustes":
@@ -262,6 +295,20 @@ func recibir(c: Dictionary, d: Dictionary) -> void:
 		privados.erase(d.codigo)
 		host.codigo = ""
 		empezar(host, c, false)
+		return
+	if d.op == "historial":
+		if not c.cuenta or api.is_empty():
+			error(c, "Iniciá sesión para ver tu historial.")
+			return
+		if d.get("filtro") not in [-1.0, 0.0, 1.0, 2.0]:
+			return
+		c.ocupado = true
+		var datos := await consultar("/historial", {"perfil":c.perfil, "modo":int(d.filtro)})
+		if datos.has("error"):
+			error(c, datos.error)
+		else:
+			datos.op = "historial"
+			enviar(c, datos)
 		return
 	if d.get("modo") not in [0.0, 1.0, 2.0]:
 		error(c, "Modo inválido.")
@@ -343,7 +390,7 @@ func empezar(a: Dictionary, b: Dictionary, ranked: bool) -> void:
 	p.comenzar_partida(false)
 	if p.con_powerups:
 		sala.get_node("Powerups").alternar_sistema()
-	var m := {"jugadores":jugadores, "sala":sala, "proximo":0, "tirando":false}
+	var m := {"jugadores":jugadores, "sala":sala, "proximo":0, "tirando":false, "id":Crypto.new().generate_random_bytes(32).hex_encode()}
 	mesas.append(m)
 	for i in 2:
 		var c: Dictionary = jugadores[i]
@@ -434,11 +481,18 @@ func finalizar(m: Dictionary) -> void:
 	var puntos := 0
 	var guardado := true
 	mesas.erase(m)
-	if p.competitivo and not api.is_empty():
+	var final := Estado.capturar(m.sala)
+	final.tiro = false
+	final.ms = Time.get_ticks_msec()
+	final.impactos = p.impactos
+	for c in m.jugadores:
+		enviar(c, final)
+	if not api.is_empty() and (gana.cuenta or pierde.cuenta):
 		var ganador: int = p.reglas.ganador
 		var mensaje: String = p._mensaje
-		var datos := {"modo":p.modo, "gana":{"perfil":gana.perfil, "nombre":gana.nombre},
-			"pierde":{"perfil":pierde.perfil, "nombre":pierde.nombre}}
+		var datos := {"modo":p.modo, "id":m.id, "competitivo":p.competitivo,
+			"gana":{"perfil":gana.perfil, "nombre":gana.nombre, "cuenta":gana.cuenta},
+			"pierde":{"perfil":pierde.perfil, "nombre":pierde.nombre, "cuenta":pierde.cuenta}}
 		for c in m.jugadores:
 			c.mesa = null
 			c.ocupado = true
