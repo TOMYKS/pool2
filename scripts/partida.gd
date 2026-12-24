@@ -31,6 +31,7 @@ var _salidas: Dictionary = {}
 var _mensaje := "Jugador 1 realiza el saque. Mesa abierta."
 var _clic_pendiente = null
 var ultima_falta := ""
+var _contactos := Fisica.Contactos.new()
 var _bolas_tiro: Array[Node] = []
 @onready var sala = get_parent()
 @onready var guia: MeshInstance3D = $Guia
@@ -38,18 +39,19 @@ var _bolas_tiro: Array[Node] = []
 @onready var sonido_falta = $SonidoFalta
 
 func _ready() -> void:
-	# Texturas con margen de color: mipmaps suaves sin uniones negras.
-	for cuerpo in preload("res://scripts/mesa_grupos.gd").obtener(self) + [sala.ball]:
-		for visual in cuerpo.get_children():
-			if visual is MeshInstance3D and visual.mesh != null:
-				for superficie in range(visual.mesh.get_surface_count()):
-					var material_bola = visual.mesh.surface_get_material(superficie)
-					if material_bola is BaseMaterial3D:
-						material_bola.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
-						var original: String = material_bola.albedo_texture.resource_path
-						var corregida = preload("res://scripts/texturas_bolas.gd").ALBEDOS.get(original)
-						if corregida != null:
-							material_bola.albedo_texture = corregida
+	if not sala.arbitro:
+		# Texturas con margen de color: mipmaps suaves sin uniones negras.
+		for cuerpo in preload("res://scripts/mesa_grupos.gd").obtener(self) + [sala.ball]:
+			for visual in cuerpo.get_children():
+				if visual is MeshInstance3D and visual.mesh != null:
+					for superficie in range(visual.mesh.get_surface_count()):
+						var material_bola = visual.mesh.surface_get_material(superficie)
+						if material_bola is BaseMaterial3D:
+							material_bola.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
+							var original: String = material_bola.albedo_texture.resource_path
+							var corregida = preload("res://scripts/texturas_bolas.gd").ALBEDOS.get(original)
+							if corregida != null:
+								material_bola.albedo_texture = corregida
 	sala.tiro_iniciado.connect(_iniciar_tiro)
 	sala.ball.contact_monitor = true
 	sala.ball.max_contacts_reported = 16
@@ -167,8 +169,18 @@ func _contacto(otro: Node, bola: RigidBody3D) -> void:
 		var n := int(bola.get_meta("numero", 0))
 		var m := int(otro.get_meta("numero", 0))
 		var intensidad: float = bola.linear_velocity.length() + otro.linear_velocity.length()
-		if n > m and intensidad > 0.2 and impactos.size() < 4:
-			impactos.append([n, m == 0, intensidad])
+		if n > m and intensidad > 0.2:
+			# En un saque denso, conservar el contacto con la blanca
+			# y los impactos más audibles sin aumentar el límite.
+			if impactos.size() < 4:
+				impactos.append([n, m == 0, intensidad])
+			else:
+				var menor := -1
+				for i in impactos.size():
+					if not impactos[i][1] and (menor == -1 or impactos[i][2] < impactos[menor][2]):
+						menor = i
+				if menor >= 0 and (m == 0 or intensidad > impactos[menor][2]):
+					impactos[menor] = [n, m == 0, intensidad]
 	# Jolt puede avisar primero desde cualquiera de las dos bolas.
 	if reglas.primer_contacto == -1 and (bola == sala.ball or otro == sala.ball):
 		var color := otro if bola == sala.ball else bola
@@ -193,10 +205,10 @@ func _physics_process(delta: float) -> void:
 				colocar_blanca(punto)
 	if red != null or not reglas.en_tiro:
 		return
+	Fisica.anticipar_contactos(_contactos, delta, _bolas_tiro, _retiradas)
 	for bola in _bolas_tiro:
 		if not is_instance_valid(bola) or bola.is_queued_for_deletion() or _retiradas.has(bola.get_instance_id()):
 			continue
-		Fisica.anticipar_contactos(bola, delta, _bolas_tiro)
 		var p: Vector3 = sala.to_local(bola.global_position)
 		if p.y > 4.43 and (absf(p.x) > 4.92 or absf(p.z) > 2.44) and p.y - _radio(bola) > 4.43:
 			_salidas[bola.get_instance_id()] = true

@@ -168,29 +168,30 @@ func _ready() -> void:
 	if not arbitro and "--lan-host" in OS.get_cmdline_user_args():
 		_arrancar_lan.call_deferred()
 		return
-	_vista_larga = camera_mesa.transform
-	cenital = Camera3D.new()
-	cenital.name = "Cenital"
-	$Camaras.add_child(cenital)
-	cenital.projection = Camera3D.PROJECTION_ORTHOGONAL
-	cenital.rotation_degrees.x = -90.0
-	get_viewport().size_changed.connect(_encuadrar)
-	_encuadrar()
-	trayectoria = preload("res://scripts/trayectoria.gd").new()
-	$Partida/HUD.add_child(trayectoria)
-	trayectoria.sala = self
-	var boton := preload("res://scripts/boton_camara.gd").new()
-	boton.sala = self
-	$Partida/HUD.add_child(boton)
-	boton.pressed.connect(alternar_cenital)
-	var seguir := preload("res://scripts/boton_camara.gd").new()
-	seguir.sala = self
-	seguir.seguir = true
-	$Partida/HUD.add_child(seguir)
-	seguir.pressed.connect(func():
-		if partida.red != null and partida.red.espectador():
-			partida.red.vista = 0 if partida.red.vista == 2 else 2
-			partida.red.vista_espectador())
+	if not arbitro:
+		_vista_larga = camera_mesa.transform
+		cenital = Camera3D.new()
+		cenital.name = "Cenital"
+		$Camaras.add_child(cenital)
+		cenital.projection = Camera3D.PROJECTION_ORTHOGONAL
+		cenital.rotation_degrees.x = -90.0
+		get_viewport().size_changed.connect(_encuadrar)
+		_encuadrar()
+		trayectoria = preload("res://scripts/trayectoria.gd").new()
+		$Partida/HUD.add_child(trayectoria)
+		trayectoria.sala = self
+		var boton := preload("res://scripts/boton_camara.gd").new()
+		boton.sala = self
+		$Partida/HUD.add_child(boton)
+		boton.pressed.connect(alternar_cenital)
+		var seguir := preload("res://scripts/boton_camara.gd").new()
+		seguir.sala = self
+		seguir.seguir = true
+		$Partida/HUD.add_child(seguir)
+		seguir.pressed.connect(func():
+			if partida.red != null and partida.red.espectador():
+				partida.red.vista = 0 if partida.red.vista == 2 else 2
+				partida.red.vista_espectador())
 	ball.body_entered.connect(_contacto_saque)
 	if usar_rodadura_del_perfil:
 		var f := preload("res://scripts/fisica_bola.gd")

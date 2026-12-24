@@ -15,6 +15,9 @@ var _en_principal := false
 var panel_poderes: PanelContainer
 var partida: Node
 var guia_activa := false
+var metricas := false
+var datos_red: Label
+var proxima_medicion := 0
 var brillo := 1.0
 var volumen_musica := 1.0
 var volumen_efectos := 0.8
@@ -96,6 +99,7 @@ func _ready() -> void:
 	capa.add_child(filtro)
 	var config := ConfigFile.new()
 	if config.load("user://ajustes.cfg") == OK:
+		metricas = config.get_value("ajustes", "metricas", false)
 		guia_activa = config.get_value("ajustes", "guia", false)
 		brillo = config.get_value("ajustes", "brillo", brillo)
 		volumen_musica = config.get_value("ajustes", "musica", config.get_value("ajustes", "volumen", volumen_musica))
@@ -560,6 +564,13 @@ func ajustes() -> void:
 		_aplicar())
 	contenido.add_child(guia)
 	texto("Al retirar el taco, muestra el recorrido estimado de la blanca hasta el primer choque según la fuerza y el efecto.")
+	var contador := CheckButton.new()
+	contador.text = "Mostrar FPS y ping"
+	contador.button_pressed = metricas
+	contador.toggled.connect(func(valor: bool):
+		metricas = valor
+		_aplicar())
+	contenido.add_child(contador)
 	deslizador("Brillo", 0.5, 1.5, 0.05, brillo, func(v): brillo = v; _aplicar())
 	deslizador("Música", 0.0, 1.0, 0.05, volumen_musica / VOLUMEN_MUSICA_MAX, func(v): volumen_musica = v * VOLUMEN_MUSICA_MAX; _aplicar())
 	deslizador("Efectos de sonido", 0.0, 1.0, 0.05, volumen_efectos / VOLUMEN_EFECTOS_MAX, func(v): volumen_efectos = v * VOLUMEN_EFECTOS_MAX; _aplicar())
@@ -609,6 +620,7 @@ func _aplicar() -> void:
 	# Corrección visual global: oscurecer o aclarar sin alterar las luces.
 	filtro.color = Color(0, 0, 0, 1.0 - brillo) if brillo <= 1.0 else Color(1, 1, 1, (brillo - 1.0) * 0.5)
 	var config := ConfigFile.new()
+	config.set_value("ajustes", "metricas", metricas)
 	config.set_value("ajustes", "guia", guia_activa)
 	config.set_value("ajustes", "brillo", brillo)
 	config.set_value("ajustes", "musica", volumen_musica)
@@ -639,6 +651,8 @@ func _salir() -> void:
 	if saliendo:
 		return
 	saliendo = true
+	if partida.red != null:
+		partida.red.cerrar()
 	get_tree().paused = true
 	for reproductor in get_tree().get_nodes_in_group("audio_pool"):
 		reproductor.stop()
@@ -709,7 +723,38 @@ func _preparar_fondo() -> void:
 	_actualizar_fondo()
 	camara_menu.make_current()
 
+func actualizar_metricas() -> void:
+	var red = partida.red
+	var aviso := ""
+	if red != null:
+		if red.recuperando > 0:
+			aviso = "Reconectando…"
+		elif red.rival_ausente:
+			aviso = "Tu rival está reconectando…"
+	if visible or partida.terminada or (not metricas and aviso.is_empty()):
+		if datos_red != null:
+			datos_red.hide()
+		return
+	if datos_red == null:
+		datos_red = Label.new()
+		datos_red.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		datos_red.add_theme_font_size_override("font_size", 16)
+		datos_red.add_theme_constant_override("outline_size", 5)
+		datos_red.add_theme_color_override("font_outline_color", Color.BLACK)
+		get_parent().add_child(datos_red)
+		datos_red.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_LEFT)
+		datos_red.position += Vector2(16, -18)
+	if aviso.is_empty():
+		aviso = "%d FPS" % Engine.get_frames_per_second()
+		if red != null and red.latencia >= 0:
+			aviso += "  ·  %d ms" % red.latencia
+	datos_red.text = aviso
+	datos_red.show()
+
 func _process(delta: float) -> void:
+	if partida != null and not partida.configurando and Time.get_ticks_msec() >= proxima_medicion:
+		proxima_medicion = Time.get_ticks_msec() + 250
+		actualizar_metricas()
 	if partida != null and partida.configurando and visible and get_tree().paused and is_instance_valid(camara_menu):
 		tiempo_menu += delta
 		_actualizar_fondo()

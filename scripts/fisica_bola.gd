@@ -112,56 +112,81 @@ static func calcular_golpe(direccion: Vector3, offset: Vector3, radio: float, po
 
 # Preparar la friccion antes de entrar en contacto: cambiarla dentro de
 # _integrate_forces llega tarde para el primer impulso del solver.
-static func anticipar_contactos(bola: RigidBody3D, dt: float, candidatas: Array[Node]) -> void:
-	var material := bola.get_meta("material_billar", null) as PhysicsMaterial
-	if material == null or bola.physics_material_override != material or bola.freeze:
-		return
-	var mu: float = PERFIL.friccion_bolas_lenta
-	var primero := INF
-	var radio := radio_de(bola)
-	if bola.has_meta("bola_fantasma"):
-		material.friction = mu
-		return
+# Reutilizar los datos de cada bola y evaluar cada pareja una sola vez.
+# El primer contacto de cada cuerpo sigue siendo independiente.
+class Contactos:
+	var bolas: Array[RigidBody3D] = []
+	var materiales: Array[PhysicsMaterial] = []
+	var posiciones := PackedVector3Array()
+	var velocidades := PackedVector3Array()
+	var radios := PackedFloat64Array()
+	var primero := PackedFloat64Array()
+	var friccion := PackedFloat64Array()
+
+static func anticipar_contactos(cache: Contactos, dt: float, candidatas: Array[Node], retiradas: Dictionary) -> void:
+	var cantidad := candidatas.size()
+	if cache.posiciones.size() < cantidad:
+		cache.posiciones.resize(cantidad)
+		cache.velocidades.resize(cantidad)
+		cache.radios.resize(cantidad)
+		cache.primero.resize(cantidad)
+		cache.friccion.resize(cantidad)
+	cache.bolas.clear()
+	cache.materiales.clear()
 	for nodo in candidatas:
-		if not is_instance_valid(nodo):
+		if not is_instance_valid(nodo) or not nodo is RigidBody3D:
 			continue
-		var otra := nodo as RigidBody3D
-		if otra == null or otra == bola or otra.freeze or otra.is_queued_for_deletion() or otra.has_meta("bola_fantasma"):
+		var bola := nodo as RigidBody3D
+		if bola.freeze or bola.is_queued_for_deletion():
 			continue
-		var dp := otra.global_position - bola.global_position
-		var dv := otra.linear_velocity - bola.linear_velocity
-		var velocidad2 := dv.length_squared()
-		if velocidad2 < 0.00000001:
+		var mat := bola.get_meta("material_billar", null) as PhysicsMaterial
+		if mat != bola.physics_material_override or retiradas.has(bola.get_instance_id()):
+			mat = null
+		if bola.has_meta("bola_fantasma"):
+			if mat != null:
+				mat.friction = PERFIL.friccion_bolas_lenta
 			continue
-		var b := dp.dot(dv)
-		if b >= 0.0:
-			continue
-		# Descartar pares que no se alcanzan en los dos próximos pasos.
-		# Hasta 3x el radio normal con Bolas grandes. Evitar buscar el
-		# CollisionShape3D del resto de la mesa por cada par distante.
-		var distancia2 := dp.length_squared()
-		var avance := sqrt(velocidad2) * dt * 2.0
-		var maximo := radio + 0.5 + avance
-		if distancia2 > maximo * maximo:
-			continue
-		var radio_otra := radio_de(otra)
-		var suma_radios := radio + radio_otra + 0.002
-		var alcance := suma_radios + avance
-		if distancia2 > alcance * alcance:
-			continue
-		var c := distancia2 - suma_radios * suma_radios
-		var discriminante := b*b - velocidad2*c
-		if discriminante < 0.0:
-			continue
-		var t := maxf(0.0, (-b - sqrt(discriminante)) / velocidad2)
-		if t > dt * 2.0 or t >= primero:
-			continue
-		primero = t
-		var normal := (dp + dv * t).normalized()
-		var relativa := bola.linear_velocity - otra.linear_velocity + bola.angular_velocity.cross(normal * radio) + otra.angular_velocity.cross(normal * radio_otra)
-		var tangente := relativa - normal * relativa.dot(normal)
-		mu = PERFIL.friccion_contacto(tangente.length() / PERFIL.unidades_por_metro)
-	material.friction = mu
+		var i := cache.bolas.size()
+		cache.bolas.append(bola)
+		cache.materiales.append(mat)
+		cache.posiciones[i] = bola.global_position
+		cache.velocidades[i] = bola.linear_velocity
+		cache.radios[i] = radio_de(bola)
+		cache.primero[i] = INF
+		cache.friccion[i] = PERFIL.friccion_bolas_lenta
+	for i in cache.bolas.size():
+		for j in range(i+1, cache.bolas.size()):
+			var dv := cache.velocidades[j] - cache.velocidades[i]
+			var velocidad2 := dv.length_squared()
+			if velocidad2 < 0.00000001:
+				continue
+			var dp := cache.posiciones[j] - cache.posiciones[i]
+			var b := dp.dot(dv)
+			if b >= 0.0:
+				continue
+			var distancia2 := dp.length_squared()
+			var suma := cache.radios[i] + cache.radios[j] + 0.002
+			var alcance := suma + sqrt(velocidad2) * dt * 2.0
+			if distancia2 > alcance * alcance:
+				continue
+			var discriminante := b*b - velocidad2*(distancia2 - suma*suma)
+			if discriminante < 0.0:
+				continue
+			var t := maxf(0.0, (-b - sqrt(discriminante)) / velocidad2)
+			if t > dt*2.0 or (t >= cache.primero[i] and t >= cache.primero[j]):
+				continue
+			var n := (dp + dv*t).normalized()
+			var relativa := -dv + cache.bolas[i].angular_velocity.cross(n*cache.radios[i]) + cache.bolas[j].angular_velocity.cross(n*cache.radios[j])
+			var tangente := relativa - n*relativa.dot(n)
+			var mu: float = PERFIL.friccion_contacto(tangente.length() / PERFIL.unidades_por_metro)
+			if t < cache.primero[i]:
+				cache.primero[i] = t
+				cache.friccion[i] = mu
+			if t < cache.primero[j]:
+				cache.primero[j] = t
+				cache.friccion[j] = mu
+		if cache.materiales[i] != null and cache.materiales[i].friction != cache.friccion[i]:
+			cache.materiales[i].friction = cache.friccion[i]
 
 static func actualizar_contactos(bola: RigidBody3D, state: PhysicsDirectBodyState3D) -> void:
 	var material := bola.get_meta("material_billar", null) as PhysicsMaterial
