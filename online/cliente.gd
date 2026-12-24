@@ -87,8 +87,12 @@ var balance := ""
 var archivo := "user://online.cfg"
 var token := ""
 var filtro := -1
-var reanudando := ""
+var grupos_historial := []
+var resumen_historial: Label
+var filas_historial: VBoxContainer
+var lista_historial: ScrollContainer
 var final_pendiente := {}
+var sondas_lan: Array[PacketPeerUDP] = []
 var lan_udp: PacketPeerUDP
 var lan_lista: VBoxContainer
 var lan_vistos := {}
@@ -112,7 +116,7 @@ func _ready() -> void:
 	seleccionado = principal
 	var activa: String = perfil.get_value("datos", "activa", "")
 	var guardada: Dictionary = perfil.get_value("cuentas", activa, {})
-	if not guardada.get("token", "").is_empty():
+	if not guardada.get("token", "").is_empty() and guardada.get("servidor", principal) == principal:
 		get_tree().set_meta("sesion_pool", guardada)
 
 func campo(pista: String, valor: String, largo: int) -> LineEdit:
@@ -150,7 +154,7 @@ func menu() -> void:
 	if autenticado:
 		alias_jugador = get_tree().get_meta("sesion_pool").nombre
 	if alias_jugador.is_empty():
-		alias_jugador = "Invitado"
+		alias_jugador = "Mi perfil"
 	ui.limpiar("Online")
 	var fila := HBoxContainer.new()
 	ui.contenido.add_child(fila)
@@ -161,7 +165,7 @@ func menu() -> void:
 	var espacio := Control.new()
 	espacio.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	fila.add_child(espacio)
-	var perfil_boton := enlace("Mi perfil  ▾", editar_perfil, fila)
+	var perfil_boton := enlace(alias_jugador + "  ▾", editar_perfil, fila)
 	perfil_boton.tooltip_text = alias_jugador
 	estado_menu(servidor)
 	var lista := OptionButton.new()
@@ -215,22 +219,20 @@ func editar_perfil() -> void:
 	enlace("Volver", menu, ui.contenido)
 
 func elegir_cuenta(id: String) -> void:
-	get_tree().remove_meta("sesion_pool")
-	perfil.set_value("datos", "activa", "")
-	perfil.save(archivo)
-	autenticado = false
 	if id.is_empty():
+		get_tree().remove_meta("sesion_pool")
+		perfil.set_value("datos", "activa", "")
+		perfil.save(archivo)
+		autenticado = false
 		editar_perfil()
 		return
 	var guardada: Dictionary = perfil.get_value("cuentas", id, {})
-	var llave: String = guardada.get("token", "")
-	if llave.is_empty():
+	if guardada.get("token", "").is_empty() or guardada.get("servidor", principal) != principal:
 		perfil.set_value("datos", "usuario", guardada.nombre)
 		acceso()
 		return
-	reanudando = id
-	servidor = principal
-	conectar({"op":"reanudar", "token":llave})
+	# La siguiente petición autenticada valida la sesión seleccionada.
+	recibir({"op":"cuenta", "token":guardada.token, "nombre":guardada.nombre})
 
 func guardar_nombre() -> void:
 	perfil.set_value("datos", "nombre", nombre.text.strip_edges())
@@ -313,7 +315,7 @@ func cuenta(crear: bool) -> void:
 		aviso.show()
 		return
 	servidor = principal
-	reanudando = ""
+
 	conectar({"op":"cuenta", "nombre":usuario, "clave":clave_usuario.text, "crear":crear})
 
 func red_local() -> void:
@@ -329,7 +331,7 @@ func red_local() -> void:
 		guardar_alias_lan()
 		alojar())
 	ui.boton("Buscar salas LAN", buscar_lan)
-	enlace("Ingresar IP y código", lan_manual, ui.contenido)
+	enlace("Ingresar IP", lan_manual, ui.contenido)
 	enlace("Volver", menu, ui.contenido)
 
 func guardar_alias_lan() -> void:
@@ -347,7 +349,7 @@ func buscar_lan() -> void:
 	lan_lista = VBoxContainer.new()
 	ui.contenido.add_child(lan_lista)
 	enlace("Volver a buscar", buscar_lan, ui.contenido)
-	enlace("Ingresar IP y código", lan_manual, ui.contenido)
+	enlace("Ingresar IP", lan_manual, ui.contenido)
 	enlace("Volver", red_local, ui.contenido)
 	lan_udp = PacketPeerUDP.new()
 	if lan_udp.bind(0, "0.0.0.0") != OK:
@@ -355,6 +357,14 @@ func buscar_lan() -> void:
 		cerrar_busqueda_lan()
 		return
 	lan_udp.set_broadcast_enabled(true)
+	sondas_lan.append(lan_udp)
+	for ip in IP.get_local_addresses():
+		if ":" in ip or ip.begins_with("127.") or ip.begins_with("169.254."):
+			continue
+		var sonda_ip := PacketPeerUDP.new()
+		if sonda_ip.bind(0, ip) == OK:
+			sonda_ip.set_broadcast_enabled(true)
+			sondas_lan.append(sonda_ip)
 	lan_fin = Time.get_ticks_msec() + 6000
 	lan_envio = 0
 
@@ -370,48 +380,58 @@ func consultar_lan() -> void:
 		cerrar_busqueda_lan()
 		return
 	if ahora >= lan_envio:
-		lan_udp.set_dest_address("255.255.255.255", 9081)
-		lan_udp.put_packet("SIMPLY_POOL_LAN_1".to_utf8_buffer())
+		for canal in sondas_lan:
+			canal.set_dest_address("255.255.255.255", 9081)
+			canal.put_packet("SIMPLY_POOL_LAN_1".to_utf8_buffer())
 		lan_envio = ahora + 800
-	for i in mini(16, lan_udp.get_available_packet_count()):
-		var d = JSON.parse_string(lan_udp.get_packet().get_string_from_utf8())
-		var ip := lan_udp.get_packet_ip()
-		if not d is Dictionary or d.get("juego") != "SIMPLY_POOL_LAN_1" or not d.get("codigo") is String or d.codigo.length() != 6 or not d.codigo.is_valid_hex_number() or not d.get("nombre") is String or d.get("puerto") != 9080:
+	for canal in sondas_lan:
+		leer_salas(canal)
+
+func leer_salas(canal: PacketPeerUDP) -> void:
+	for i in mini(16, canal.get_available_packet_count()):
+		var d = JSON.parse_string(canal.get_packet().get_string_from_utf8())
+		var ip := canal.get_packet_ip()
+		if not d is Dictionary or d.get("juego") != "SIMPLY_POOL_LAN_1" or not d.get("nombre") is String or d.get("puerto") != 9080:
 			continue
-		var id: String = ip + d.codigo
+		var id: String = ip
 		if lan_vistos.has(id):
 			continue
 		lan_vistos[id] = true
 		var b := Button.new()
 		b.text = "Unirme a " + d.nombre.left(30)
 		b.custom_minimum_size.y = 48
-		b.pressed.connect(unir_lan.bind(ip, d.codigo))
+		b.pressed.connect(unir_lan.bind(ip))
 		lan_lista.add_child(b)
 		lan_estado.text = "Salas disponibles"
 
 func cerrar_busqueda_lan() -> void:
-	if lan_udp != null:
-		lan_udp.close()
-		lan_udp = null
+	for canal in sondas_lan:
+		canal.close()
+	sondas_lan.clear()
+	lan_udp = null
 	lan_vistos.clear()
 
 func lan_manual() -> void:
 	guardar_alias_lan()
 	cerrar_busqueda_lan()
-	ui.limpiar("Unirme por IP", "Usá la IP local y el código que aparecen en la sala de tu amigo.")
+	ui.limpiar("Unirme por IP", "Ingresá la IP local que aparece en la sala de tu amigo.")
 	destino = campo("IP local (ej. 192.168.1.10)", "", 45)
-	codigo = campo("Código de 6 caracteres", "", 6)
-	ui.boton("Unirme", func(): unir_lan(destino.text.strip_edges(), codigo.text.strip_edges().to_upper()))
+	ui.boton("Unirme", func(): unir_lan(destino.text.strip_edges()))
+	destino.text_submitted.connect(func(ip): unir_lan(ip.strip_edges()))
 	enlace("Volver", red_local, ui.contenido)
 
-func unir_lan(ip: String, sala_codigo: String) -> void:
-	if not ip.is_valid_ip_address() or ":" in ip or sala_codigo.length() != 6:
+func unir_lan(ip: String) -> void:
+	if not ip.is_valid_ip_address() or ":" in ip:
+		if is_instance_valid(destino):
+			destino.placeholder_text = "Revisá la IP local"
+			destino.clear()
+			destino.grab_focus()
 		return
 	cerrar_busqueda_lan()
 	seleccionado = "ws://" + ip + ":9080"
 	servidor = seleccionado
 	autenticado = false
-	buscar("unir", sala_codigo)
+	buscar("unir_lan")
 
 func anfitrion_activo() -> bool:
 	if not get_tree().has_meta("control_servidor"):
@@ -496,7 +516,8 @@ func lobby(d: Dictionary) -> void:
 	minutos = d.minutos
 	poderes = d.poderes
 	ui.limpiar("Sala privada" if servidor == principal else "Sala LAN")
-	copiar_codigo(d.codigo)
+	if servidor == principal:
+		copiar_codigo(d.codigo)
 	if d.host:
 		if servidor == LOCAL:
 			var ips := []
@@ -567,11 +588,12 @@ func buscar(accion: String, sala_codigo := "") -> void:
 		if opcion.codigo.length() != 6:
 			return
 	if accion == "historial":
-		opcion.filtro = filtro
+		opcion.filtro = -1
+		opcion.todos = true
 	var alias_jugador: String = perfil.get_value("datos", "nombre", "")
 	if autenticado:
 		alias_jugador = get_tree().get_meta("sesion_pool").nombre
-	conectar({"op":"hola", "nombre":alias_jugador if not alias_jugador.is_empty() else "Invitado", "token":token, "cuenta":autenticado})
+	conectar({"op":"hola", "nombre":alias_jugador if not alias_jugador.is_empty() else "Invitado", "token":token, "cuenta":autenticado, "compacto":true})
 
 func conectar(datos: Dictionary) -> void:
 	cerrar()
@@ -590,12 +612,6 @@ func abrir_socket() -> void:
 func _process(delta: float) -> void:
 	consultar_estado()
 	consultar_lan()
-	if partida.red != null:
-		replica.interpolar(delta)
-		if not final_pendiente.is_empty() and not replica.reproduciendo:
-			var fin := final_pendiente
-			final_pendiente = {}
-			aplicar_fin(fin)
 	if ws == null:
 		return
 	var ahora := Time.get_ticks_msec()
@@ -619,8 +635,16 @@ func _process(delta: float) -> void:
 				limite = ahora + 15000
 				recibir(mensaje)
 		if partida.red != null:
+			replica.interpolar(delta)
 			actualizar_vista(delta, ahora)
+			if not final_pendiente.is_empty() and not replica.reproduciendo:
+				var fin := final_pendiente
+				final_pendiente = {}
+				aplicar_fin(fin)
 	if not final_pendiente.is_empty():
+		if ws != null and ws.get_ready_state() != WebSocketPeer.STATE_OPEN:
+			aplicar_fin(final_pendiente)
+			final_pendiente = {}
 		return
 	if ws != null and ws.get_ready_state() == WebSocketPeer.STATE_CLOSED and not conectado and servidor == principal and ahora < limite:
 		reintento = ahora + 3000
@@ -630,14 +654,16 @@ func _process(delta: float) -> void:
 func recibir(d: Dictionary) -> void:
 	match d.op:
 		"cuenta":
-			var guardada := {"token":d.token, "nombre":d.nombre}
+			var guardada := {"token":d.token, "nombre":d.nombre, "servidor":principal}
 			get_tree().set_meta("sesion_pool", guardada)
 			perfil.set_value("cuentas", d.nombre.to_lower(), guardada)
 			perfil.set_value("datos", "activa", d.nombre.to_lower())
-			reanudando = ""
+
 			perfil.set_value("datos", "usuario", d.nombre)
-			perfil.save(archivo)
+			var guardado := perfil.save(archivo)
 			menu()
+			if guardado != OK:
+				ui.texto("No se pudo recordar esta cuenta en la PC.")
 		"listo":
 			protocolo = d.get("version", 2)
 			enviar(opcion)
@@ -652,7 +678,7 @@ func recibir(d: Dictionary) -> void:
 			ui.boton("Cancelar", menu)
 		"error":
 			if d.texto.begins_with("Sesión vencida"):
-				var id: String = reanudando if not reanudando.is_empty() else perfil.get_value("datos", "activa", "")
+				var id: String = perfil.get_value("datos", "activa", "")
 				var guardada: Dictionary = perfil.get_value("cuentas", id, {})
 				if not guardada.is_empty():
 					guardada.token = ""
@@ -660,7 +686,7 @@ func recibir(d: Dictionary) -> void:
 				perfil.set_value("datos", "activa", "")
 				perfil.save(archivo)
 				get_tree().remove_meta("sesion_pool")
-				reanudando = ""
+
 			fallo(d.texto)
 		"historial":
 			cerrar()
@@ -681,10 +707,12 @@ func recibir(d: Dictionary) -> void:
 			partida.red = self
 			ui.modo = d.modo
 			ui.minutos = d.get("minutos", 3)
+			replica.local = servidor != principal
 			replica.preparar(partida.sala)
 			ui._iniciar_partida(false, d.nombres, d.modo == 1)
 			replica.actualizar(partida.sala, d.estado)
-		"estado":
+		"estado", "mov":
+			d = replica.decodificar(d)
 			if d.tiro or not d.mano and partida.bola_en_mano:
 				pendiente = false
 			replica.actualizar(partida.sala, d)
@@ -712,6 +740,13 @@ func aplicar_fin(d: Dictionary) -> void:
 			balance = "No se pudo confirmar el cambio de Elo."
 	elif autenticado and not d.guardado:
 		balance = "No se pudo guardar la partida en el historial."
+	if d.ganador == partida.asiento:
+		partida.sonido_win.process_mode = PROCESS_MODE_ALWAYS
+		partida.sonido_win.play()
+	elif d.ganador != 0:
+		partida.sonido_falta.process_mode = PROCESS_MODE_ALWAYS
+		partida.sonido_falta.volume_db = -20.0
+		partida.sonido_falta.play()
 	partida.terminar(d.ganador, d.texto)
 
 func mostrar_historial() -> void:
@@ -724,37 +759,79 @@ func mostrar_historial() -> void:
 	buscar("historial")
 
 func pantalla_historial(d: Dictionary) -> void:
+	grupos_historial = d.get("grupos", [d])
 	ui.limpiar("Historial", get_tree().get_meta("sesion_pool").nombre)
 	var lista := OptionButton.new()
 	lista.add_item("Todos los modos")
-	for i in 3:
-		lista.add_item(partida.MODOS[i])
+	if grupos_historial.size() == 4:
+		for i in 3:
+			lista.add_item(partida.MODOS[i])
+	else:
+		filtro = -1
 	lista.select(filtro + 1)
-	lista.item_selected.connect(func(i):
-		filtro = i - 1
-		mostrar_historial())
+	lista.item_selected.connect(filtrar_historial)
 	ui.contenido.add_child(lista)
-	var porcentaje := roundi(100.0 * d.victorias / maxi(1, int(d.partidas)))
-	ui.texto("%d victorias  ·  %d derrotas  ·  %d%% de victorias" % [d.victorias, d.derrotas, porcentaje])
-	var scroll := ScrollContainer.new()
-	scroll.custom_minimum_size.y = 230
-	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	ui.contenido.add_child(scroll)
-	var filas := VBoxContainer.new()
-	filas.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	scroll.add_child(filas)
-	for item in d.lista:
-		var fila := Label.new()
-		var cambio := "  ·  %+d Elo" % item.delta if item.competitiva and item.delta != null else ""
-		fila.text = "%s · %s
-%s · %s%s  ·  %s" % ["Victoria" if item.victoria else "Derrota", item.rival, partida.MODOS[int(item.modo)], "Competitiva" if item.competitiva else "Casual", cambio, str(item.fecha).left(10)]
-		fila.add_theme_font_size_override("font_size", 17)
-		fila.add_theme_color_override("font_color", Color("#66efcb") if item.victoria else Color("#ff9eaf"))
-		fila.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		filas.add_child(fila)
-	if d.lista.is_empty():
-		ui.texto("Todavía no hay partidas registradas en este modo.")
+	resumen_historial = Label.new()
+	resumen_historial.add_theme_font_size_override("font_size", 18)
+	resumen_historial.add_theme_color_override("font_color", Color("#ffe6a3"))
+	resumen_historial.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	ui.contenido.add_child(resumen_historial)
+	lista_historial = ScrollContainer.new()
+	lista_historial.custom_minimum_size.y = 245
+	ui.contenido.add_child(lista_historial)
+	filas_historial = VBoxContainer.new()
+	filas_historial.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	lista_historial.add_child(filas_historial)
 	enlace("Volver", menu, ui.contenido)
+	filtrar_historial(filtro + 1)
+
+func celda(fila: HBoxContainer, valor: String, ancho: int, tinta: Color) -> void:
+	var l := Label.new()
+	l.text = valor.replace("\n"," ").replace("\r"," ")
+	l.tooltip_text = l.text
+	l.custom_minimum_size.x = ancho
+	l.clip_text = true
+	l.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	if ancho == 88:
+		l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	l.add_theme_font_size_override("font_size", 15)
+	l.add_theme_color_override("font_color", tinta)
+	fila.add_child(l)
+
+func filtrar_historial(indice: int) -> void:
+	filtro = indice - 1
+	var d: Dictionary = grupos_historial[indice]
+	var porcentaje := roundi(100.0 * d.victorias / maxi(1, int(d.partidas)))
+	resumen_historial.text = "%d victorias   ·   %d derrotas   ·   %d%%" % [d.victorias, d.derrotas, porcentaje]
+	for hijo in filas_historial.get_children():
+		filas_historial.remove_child(hijo)
+		hijo.queue_free()
+	lista_historial.scroll_vertical = 0
+	if d.lista.is_empty():
+		var vacio := Label.new()
+		vacio.text = "Sin partidas en este modo"
+		vacio.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		filas_historial.add_child(vacio)
+	for item in d.lista:
+		var color := Color("#75edbf") if item.victoria else Color("#ff94ab")
+		var panel := PanelContainer.new()
+		var fondo := StyleBoxFlat.new()
+		fondo.bg_color = Color("#16352c") if item.victoria else Color("#38212a")
+		fondo.border_color = color
+		fondo.border_width_left = 3
+		fondo.set_corner_radius_all(6)
+		fondo.set_content_margin_all(7)
+		panel.add_theme_stylebox_override("panel", fondo)
+		filas_historial.add_child(panel)
+		var fila := HBoxContainer.new()
+		fila.add_theme_constant_override("separation", 6)
+		panel.add_child(fila)
+		celda(fila, "Victoria" if item.victoria else "Derrota", 64, color)
+		celda(fila, item.rival, 88, Color("#fff8ed"))
+		celda(fila, partida.MODOS[int(item.modo)], 104, Color("#c1d7ff"))
+		celda(fila, "%+d Elo" % item.delta if item.competitiva and item.delta != null else "Casual", 69, Color("#ffe6a3"))
+		var fecha := str(item.fecha)
+		celda(fila, fecha.substr(8,2) + "/" + fecha.substr(5,2) + "/" + fecha.substr(2,2), 75, Color("#c2d1cb"))
 
 func resultado() -> void:
 	var titulo := "Conexión perdida"

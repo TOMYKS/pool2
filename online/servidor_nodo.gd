@@ -99,7 +99,7 @@ func _process(_delta: float) -> void:
 			for host in privados.values():
 				if host.get("anfitrion", false) and not clientes.has(host.invitado):
 					descubrimiento.set_dest_address(destino_ip, destino_puerto)
-					descubrimiento.put_packet(JSON.stringify({"juego":LAN_DISCRETO, "codigo":host.codigo, "nombre":host.nombre, "puerto":puerto}).to_utf8_buffer())
+					descubrimiento.put_packet(JSON.stringify({"juego":LAN_DISCRETO, "nombre":host.nombre, "puerto":puerto}).to_utf8_buffer())
 	if puerto_control > 0:
 		control.poll()
 		if control.get_status() not in [StreamPeerTCP.STATUS_CONNECTED, StreamPeerTCP.STATUS_CONNECTING]:
@@ -151,17 +151,26 @@ func _process(_delta: float) -> void:
 			m.proximo = maxi(ahora + 1, m.proximo + 33) if m.tirando and not cambio else ahora + (33 if m.tirando else 500)
 			var estado := Estado.capturar(m.sala)
 			estado.impactos = p.impactos
-			estado.ms = ahora
+			estado.ms = roundi(Engine.get_physics_frames() * 1000.0 / Engine.physics_ticks_per_second)
 			p.impactos = []
+			var reducido := Estado.comprimir(estado, m.get("anterior", {}))
+			var paquete := var_to_bytes(reducido)
+			m.anterior = estado.duplicate(true)
 			for c in m.jugadores:
-				enviar(c, estado)
+				if c.compacto:
+					enviar_bytes(c, paquete)
+				else:
+					enviar(c, estado)
 
 func enviar(c: Dictionary, datos: Dictionary) -> void:
+	enviar_bytes(c, var_to_bytes(datos))
+
+func enviar_bytes(c: Dictionary, paquete: PackedByteArray) -> void:
 	if c.ws.get_ready_state() == WebSocketPeer.STATE_OPEN:
 		if c.ws.get_current_outbound_buffered_amount() > 45000:
 			c.ws.close(1008)
 			return
-		c.ws.send(var_to_bytes(datos))
+		c.ws.send(paquete)
 
 func error(c: Dictionary, texto: String) -> void:
 	enviar(c, {"op":"error", "texto":texto})
@@ -252,7 +261,8 @@ func recibir(c: Dictionary, d: Dictionary) -> void:
 				error(c, "Este perfil ya está conectado.")
 				return
 		c.perfil = id
-		enviar(c, {"op":"listo", "version":4})
+		c.compacto = d.get("compacto") == true
+		enviar(c, {"op":"listo", "version":5})
 		return
 	if not c.codigo.is_empty() and c.get("anfitrion", false):
 		if d.op == "ajustes":
@@ -276,6 +286,14 @@ func recibir(c: Dictionary, d: Dictionary) -> void:
 			empezar(c, b, false)
 		return
 	if not c.cola.is_empty() or not c.codigo.is_empty():
+		return
+	if lan and d.op == "unir_lan":
+		if privados.size() != 1:
+			error(c, "No hay una sala LAN libre en esa PC.")
+			return
+		d = {"op":"unir", "codigo":privados.keys()[0]}
+	if lan and d.op == "crear" and not privados.is_empty():
+		error(c, "Ya hay una sala en esta PC.")
 		return
 	if d.op in ["unir", "crear", "normal", "competitiva"] and (drenando or mesas.size() >= max_mesas):
 		error(c, "Servidor en cierre." if drenando else "Todas las mesas están ocupadas.")
@@ -304,12 +322,13 @@ func recibir(c: Dictionary, d: Dictionary) -> void:
 		if d.get("filtro") not in [-1.0, 0.0, 1.0, 2.0]:
 			return
 		c.ocupado = true
-		var datos := await consultar("/historial", {"perfil":c.perfil, "modo":int(d.filtro)})
+		var datos := await consultar("/historial", {"perfil":c.perfil, "modo":int(d.filtro), "todos":d.get("todos") == true})
 		if datos.has("error"):
 			error(c, datos.error)
 		else:
 			datos.op = "historial"
 			enviar(c, datos)
+		c.ocupado = false
 		return
 	if d.get("modo") not in [0.0, 1.0, 2.0]:
 		error(c, "Modo inválido.")
@@ -484,7 +503,7 @@ func finalizar(m: Dictionary) -> void:
 	mesas.erase(m)
 	var final := Estado.capturar(m.sala)
 	final.tiro = false
-	final.ms = Time.get_ticks_msec()
+	final.ms = roundi(Engine.get_physics_frames() * 1000.0 / Engine.physics_ticks_per_second)
 	final.impactos = p.impactos
 	for c in m.jugadores:
 		enviar(c, final)

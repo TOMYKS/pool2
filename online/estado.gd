@@ -18,7 +18,39 @@ var cuadro := {}
 var llegada := 0
 var ultimo_ms := 0
 var jitter := 0.0
-var objetivo := 0.12
+var objetivo := 0.095
+var velocidades := {}
+var adelantado := 0.0
+var red_anterior := {}
+var local := false
+
+# Cada delta se refiere al último paquete, nunca al cuadro que se está dibujando.
+func decodificar(d: Dictionary) -> Dictionary:
+	if d.op == "mov":
+		var completo := red_anterior.duplicate()
+		completo.bolas = red_anterior.bolas.duplicate()
+		completo.bolas.merge(d.bolas, true)
+		completo.ms = d.ms
+		completo.impactos = d.get("impactos", [])
+		red_anterior = completo
+	else:
+		red_anterior = d
+	return red_anterior
+
+static func comprimir(d: Dictionary, previo: Dictionary) -> Dictionary:
+	if not d.tiro or previo.is_empty() or not previo.tiro or d.bolas.size() != previo.bolas.size():
+		return d
+	for k in d:
+		if k not in ["ms","impactos","bolas"] and d[k] != previo.get(k):
+			return d
+	var cambios := {}
+	for n in d.bolas:
+		if not previo.bolas.has(n):
+			return d
+		if d.bolas[n] != previo.bolas[n]:
+			cambios[n] = d.bolas[n]
+	return {"op":"mov","ms":d.ms,"bolas":cambios,"impactos":d.impactos}
+
 
 # Separar el tiempo de red del tiempo de render: los eventos y la física
 # se presentan juntos en una línea de tiempo ligeramente retrasada.
@@ -31,7 +63,7 @@ func actualizar(sala, d: Dictionary) -> void:
 	if reproduciendo and ultimo_ms > 0 and d.tiro:
 		var variacion := absf(float((ahora - llegada) - (ms - ultimo_ms)))
 		jitter = lerpf(jitter, variacion, 0.1)
-		objetivo = clampf(0.105 + jitter * 0.0025, 0.105, 0.25)
+		objetivo = 0.04 if local else clampf(0.08 + jitter * 0.0015, 0.08, 0.15)
 	llegada = ahora
 	ultimo_ms = ms
 	if not reproduciendo:
@@ -39,10 +71,20 @@ func actualizar(sala, d: Dictionary) -> void:
 		sala_reproducida = sala
 		reloj = ms - 33
 		progreso = 1.0
-		espera = objetivo
+		espera = 0.035 if local else objetivo
+		velocidades.clear()
+		adelantado = 0.0
 		# Bloquear controles y comenzar la transición en cuanto el tiro llega.
 		_aplicar_estado(sala, d, false)
 	cola.append(d)
+	# Evitar reproducir varios segundos atrasados después de minimizar.
+	while cola.size() > 18:
+		var antiguo: Dictionary = cola.pop_front()
+		_aplicar_estado(sala, antiguo)
+		reloj = antiguo.ms
+		progreso = 1.0
+		velocidades.clear()
+		adelantado = 0.0
 
 
 static func capturar(sala) -> Dictionary:
@@ -148,12 +190,21 @@ func interpolar(delta: float) -> void:
 		return
 	if espera > 0.0:
 		espera -= delta
-		return
+		if espera > 0.0:
+			return
+		delta = -espera
 	var disponible := float(ultimo_ms - reloj) / 1000.0 + (1.0 - progreso) * duracion
-	var ritmo := clampf(1.0 + (disponible - objetivo) * 0.8, 0.88, 1.15)
-	# Si la red se queda sin cuadros, esperar a recuperar el colchón.
+	var ritmo := clampf(1.0 + (disponible - objetivo) * 0.5, 0.95, 1.06)
+	if disponible > 0.32:
+		ritmo = 1.25
+	# Continuar brevemente con la última velocidad, sin inventar impactos.
 	if progreso >= 1.0 and cola.is_empty():
-		espera = objetivo * 0.65
+		var paso := minf(delta, 0.05 - adelantado)
+		if paso > 0.0:
+			for n in velocidades:
+				if cuerpos.has(n):
+					cuerpos[n].global_position += velocidades[n] * paso
+			adelantado += paso
 		return
 	var tiempo := delta * ritmo
 	while tiempo > 0.0:
@@ -162,14 +213,20 @@ func interpolar(delta: float) -> void:
 				return
 			cuadro = cola.pop_front()
 			var ms: int = cuadro.get("ms", reloj + 33)
-			duracion = clampf((ms - reloj) / 1000.0, 0.008, 0.25)
+			duracion = clampf((ms - reloj) / 1000.0, 0.008, 0.10)
+			velocidades.clear()
+			if adelantado > 0.0:
+				duracion = maxf(0.012, duracion - adelantado)
+				adelantado = 0.0
 			reloj = ms
 			progreso = 0.0
 			destinos = cuadro.bolas
 			origenes.clear()
 			for n in destinos:
-				if cuerpos.has(n):
+				if cuerpos.has(n) and cuerpos[n].global_transform != destinos[n]:
 					origenes[n] = cuerpos[n].global_transform
+					if cuadro.get("impactos", []).is_empty():
+						velocidades[n] = ((destinos[n].origin - origenes[n].origin) / duracion).limit_length(3.0)
 		var restante := (1.0 - progreso) * duracion
 		var paso := minf(tiempo, restante)
 		progreso = minf(1.0, progreso + paso / duracion)
@@ -185,7 +242,7 @@ func interpolar(delta: float) -> void:
 					if sonido:
 						sonido.volume_db = lerpf(-15, 3, clampf(golpe[2]/20.0, 0, 1))
 						sonido.play()
-			_aplicar_estado(sala_reproducida, cuadro)
+			_aplicar_estado(sala_reproducida, cuadro, false)
 			if not cuadro.tiro:
 				reproduciendo = false
 				for d in cola:
